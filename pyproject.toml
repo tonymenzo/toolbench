@@ -43,8 +43,11 @@ toolbase = ["toolbase>=0.12"]    # >=0.12: profiles became loadouts (loadout= kw
 # Serve any MCP server (stdio or HTTP) as a loadout source via
 # orchestral's MCPClient. Optional — python:/toolbase: sources work without it.
 mcp = ["mcp>=1.0"]
-# Conjure trials (`toolbench external conjure`). >=0.2.14: the session journals
-# call ids, token usage with the cache and API or subscription access.
+# Hylo trials (`toolbench external hylo`).
+hylo = ["hylo>=0.4.18"]
+# The same adapter on Hylo's package before its 0.3.0 (`toolbench external conjure`).
+# >=0.2.14: the session journals call ids, token usage with the cache and API or
+# subscription access.
 conjure = ["conjure-agents>=0.2.14"]
 dotenv = ["python-dotenv>=1.2.1"]
 docs = ["mkdocs-material>=9.5"]

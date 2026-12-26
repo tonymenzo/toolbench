@@ -69,6 +69,23 @@ def benchmark_identity(b):
             'files':{str(p):inventory(p) for p in b.search_dirs}}
 
 
+def task_digest(manifest):
+    """One digest naming the task a run was prepared from: the benchmark's
+    name, version and files, its declared dependencies, the variant and the
+    prompts. It leaves out where the files sit on disk, so the same task
+    prepared from two checkouts has one digest. Two runs are trials of the same
+    task exactly when their digests are equal.
+    """
+    bench=manifest['benchmark']
+    # Insertion order is the search order (child first, then the parent it
+    # extends), which is part of the task; dependency roots have no order.
+    document={'name':bench['name'],'version':bench['version'],'variant':manifest['variant'],
+              'prompts_sha256':manifest['prompts_sha256'],
+              'files':list(bench['files'].values()),
+              'dependencies':sorted(json.dumps(v,sort_keys=True) for v in (manifest.get('dependencies') or {}).values())}
+    return hashlib.sha256(json.dumps(document,sort_keys=True).encode()).hexdigest()
+
+
 def prepare(benchmark,run_dir,variant=None,dependency_roots=()):
     b=YamlBenchmark(benchmark);v=b.get_variant(variant or b.default_variant)
     run=Path(run_dir).resolve()
@@ -79,12 +96,13 @@ def prepare(benchmark,run_dir,variant=None,dependency_roots=()):
     workspace=run/'workspace';v.setup_workspace(workspace)
     prompts={'system':v.read_system_prompt(),'user':v.read_user_prompt()}
     write(run/'prompts.json',prompts)
-    manifest={'schema_version':'1.0','mode':'external','run_id':str(uuid.uuid4()),
+    manifest={'schema_version':'1.0','mode':'external','run_id':str(uuid.uuid4()),'kind':b.kind,'graded':b.graded,
               'benchmark':benchmark_identity(b),'dependencies':dependencies,'variant':v.name,'inputs':inventory(workspace),
               'prompts_sha256':digest(run/'prompts.json'),'created_at':now(),
               'execution':{'status':'prepared','engine':None,'models':None,'config_sha256':None,
                            'started_at':None,'ended_at':None,'tokens':None,'cost_usd':None},
               'trajectory_available':False}
+    manifest['task_sha256']=task_digest(manifest)
     write(run/'external-run.json',manifest)
     return manifest
 
@@ -113,16 +131,23 @@ def evaluate(run_dir,execution_status=None):
         manifest['execution'].update(status=execution_status,ended_at=now(),status_source='operator_declared')
         write(run/'external-run.json',manifest)
     if manifest['execution']['status'] not in {'completed','failed','timed_out'}:raise ValueError('Execution is not finished; declare its status or use an adapter')
-    judge=RuleJudge(registry=merged_registry(load_benchmark_checks(b.checks_module_path())),benchmark_dir=b.search_dirs)
-    grade=judge.grade(Trajectory(),b.rubric,str(run/'workspace')).to_dict()
-    # Absence of a trajectory is not evidence that a tool was unused.
-    for stage in grade['stage_grades']:
-        stage['evidence']=stage['evidence'].replace('tool unused:', 'tool unobserved (external execution):')
-    _,after=verify(run,manifest)
-    if after!=files:raise ValueError('Artifacts changed during evaluation')
+    if b.graded:
+        judge=RuleJudge(registry=merged_registry(load_benchmark_checks(b.checks_module_path())),benchmark_dir=b.search_dirs)
+        grade=judge.grade(Trajectory(),b.rubric,str(run/'workspace')).to_dict()
+        # Absence of a trajectory is not evidence that a tool was unused.
+        for stage in grade['stage_grades']:
+            stage['evidence']=stage['evidence'].replace('tool unused:', 'tool unobserved (external execution):')
+        _,after=verify(run,manifest)
+        if after!=files:raise ValueError('Artifacts changed during evaluation')
+        accepted=manifest['execution']['status']=='completed' and bool(grade['stages']) and all(grade['stages'].values())
+    else:
+        # An eval without a rubric has no rule grade. This evaluation fixes the
+        # execution status and the artifacts; the judgement is its review
+        # (toolbench.review), and acceptance is not a notion that applies.
+        grade=None;accepted=None
     result={'schema_version':'1.0','run_id':manifest['run_id'],'evaluated_at':now(),
-            'execution_status':manifest['execution']['status'],'grade':grade,
-            'accepted':manifest['execution']['status']=='completed' and bool(grade['stages']) and all(grade['stages'].values()),
+            'execution_status':manifest['execution']['status'],'grade':grade,'graded':b.graded,
+            'accepted':accepted,
             'artifacts':files,'trajectory_available':False}
     # Append-only evaluations preserve prior grades rather than rewriting history.
     folder=run/'evaluations';folder.mkdir(exist_ok=True)
@@ -145,19 +170,31 @@ def prepare_command(benchmark,run_dir,variant,dependency_root):
     except (ValueError,OSError) as exc:raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps({'run_id':result['run_id'],'workspace':str(Path(run_dir).resolve()/'workspace'),'status':'prepared'},indent=2))
 
+def _report(result):
+    click.echo(json.dumps({k:result[k] for k in ['run_id','execution_status','accepted','grade']},indent=2))
+    if not result.get('graded',True):
+        click.echo('No rubric: this run is judged by a review. See `toolbench external review --help`.',err=True)
+        return 0
+    return 0 if result['accepted'] else 1
+
+
 @external.command('evaluate')
 @click.argument('run_dir',type=click.Path(exists=True,file_okay=False))
 @click.option('--execution-status',type=click.Choice(['completed','failed','timed_out']))
 def evaluate_command(run_dir,execution_status):
+    """Grade a finished run's artifacts with the benchmark's rubric.
+
+    For an eval without a rubric this records the execution status and the
+    artifacts; the judgement is its review.
+    """
     try:result=evaluate(run_dir,execution_status)
     except (ValueError,OSError) as exc:raise click.ClickException(str(exc)) from exc
-    click.echo(json.dumps({k:result[k] for k in ['run_id','execution_status','accepted','grade']},indent=2))
-    return 0 if result['accepted'] else 1
+    return _report(result)
 
 @external.command('record')
 @click.argument('run_dir',type=click.Path(exists=True,file_okay=False))
 def record_command(run_dir):
-    """Write a Conjure run's trial.json and transcript.jsonl.gz from its native session."""
+    """Write a Hylo run's trial.json and transcript.jsonl.gz from its native session."""
     from toolbench.external_record import write_records
     run=Path(run_dir).resolve()
     if (run/'.execution-lock').exists():raise click.ClickException('Execution is still locked; the session is still being written')
@@ -167,21 +204,87 @@ def record_command(run_dir):
                            'n_tool_calls':trial['totals']['n_tool_calls'],'tokens':trial['totals']['tokens'],
                            'cost_usd':trial['totals']['cost_usd'],'billing':trial['totals']['billing']},indent=2))
 
-@external.command('conjure')
-@click.argument('run_dir',type=click.Path(exists=True,file_okay=False))
-@click.option('--config',required=True,type=click.Path(exists=True,dir_okay=False))
-@click.option('--timeout',type=click.FloatRange(min=0,min_open=True),default=3600.,show_default=True)
-@click.option('--preflight-only',is_flag=True,help="Provision and run the benchmark's preflight; no model calls, no grading.")
-def conjure_command(run_dir,config,timeout,preflight_only):
-    """Execute one Conjure root workflow, then grade its artifacts."""
-    from toolbench.external_conjure import execute
+
+def _adapter(flavor,run_dir,config,timeout,preflight_only):
+    from toolbench.external_hylo import execute
     if preflight_only:
-        try:click.echo(json.dumps(execute(run_dir,config,timeout=timeout,preflight_only=True),indent=2))
+        try:click.echo(json.dumps(execute(run_dir,config,timeout=timeout,preflight_only=True,flavor=flavor),indent=2))
         except (ValueError,OSError,ImportError) as exc:raise click.ClickException(str(exc)) from exc
         return 0
     try:
-        execute(run_dir,config,timeout=timeout)
+        execute(run_dir,config,timeout=timeout,flavor=flavor)
         result=evaluate(run_dir)
     except (ValueError,OSError,ImportError) as exc:raise click.ClickException(str(exc)) from exc
-    click.echo(json.dumps({k:result[k] for k in ['run_id','execution_status','accepted','grade']},indent=2))
-    return 0 if result['accepted'] else 1
+    return _report(result)
+
+
+def _adapter_options(command):
+    for option in reversed([
+        click.argument('run_dir',type=click.Path(exists=True,file_okay=False)),
+        click.option('--config',required=True,type=click.Path(exists=True,dir_okay=False)),
+        click.option('--timeout',type=click.FloatRange(min=0,min_open=True),default=3600.,show_default=True),
+        click.option('--preflight-only',is_flag=True,help="Provision and run the benchmark's preflight; no model calls, no grading."),
+    ]):command=option(command)
+    return command
+
+
+@external.command('hylo')
+@_adapter_options
+def hylo_command(run_dir,config,timeout,preflight_only):
+    """Execute one Hylo root workflow, then grade its artifacts."""
+    from toolbench.external_hylo import HYLO
+    return _adapter(HYLO,run_dir,config,timeout,preflight_only)
+
+
+@external.command('conjure')
+@_adapter_options
+def conjure_command(run_dir,config,timeout,preflight_only):
+    """The same adapter on the `conjure` package (Hylo before its 0.3.0)."""
+    from toolbench.external_hylo import CONJURE
+    return _adapter(CONJURE,run_dir,config,timeout,preflight_only)
+
+
+@external.command('review')
+@click.argument('run_dir',type=click.Path(exists=True,file_okay=False))
+@click.option('--template','show_template',is_flag=True,help='Print the review document for this run, empty, with its guide.')
+@click.option('--file','file_',type=click.Path(dir_okay=False,allow_dash=True),help='The filled review as JSON or YAML ("-" for standard input).')
+def review_command(run_dir,show_template,file_):
+    """Submit a written review of a finished run, or print its template.
+
+    A review answers each axis of the eval with a verdict and a justification,
+    gives the value found for each expected quantity, and lists the steps no
+    tool covered and the tool defects met. Every review is kept.
+    """
+    import yaml
+    from toolbench import review
+    if show_template==bool(file_):raise click.UsageError('Give exactly one of --template and --file.')
+    try:
+        if show_template:
+            click.echo(json.dumps(review.template(run_dir),indent=2));return 0
+        text=click.get_text_stream('stdin').read() if file_=='-' else Path(file_).read_text()
+        document=yaml.safe_load(text)
+        # A filled template is accepted whole: its "review" key is the document.
+        if isinstance(document,dict) and set(document)>={'review','guide','run'}:document=document['review']
+        record=review.submit(run_dir,document)
+    except (ValueError,OSError,yaml.YAMLError) as exc:raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps({'review_id':record['review_id'],'run_id':record['run_id'],
+                           'axes':{k:v['verdict'] for k,v in record['axes'].items()},
+                           'gaps':len(record['gaps']),'defects':len(record['defects'])},indent=2))
+    return 0
+
+
+@external.command('compare')
+@click.argument('run_dirs',nargs=-1,type=click.Path(exists=True,file_okay=False))
+@click.option('--under',type=click.Path(exists=True,file_okay=False),help='Compare every run directly under this directory, in order of start.')
+@click.option('--allow-drift',is_flag=True,help='Compare runs that are not trials of one task; the result is marked.')
+@click.option('--json','as_json',is_flag=True,help='Print the comparison as JSON.')
+def compare_command(run_dirs,under,allow_drift,as_json):
+    """Lay runs of one task side by side, in the order given, with what changed between them."""
+    from toolbench import compare
+    if bool(run_dirs)==bool(under):raise click.UsageError('Give run directories, or --under DIR.')
+    try:
+        runs=compare.runs_under(under) if under else list(run_dirs)
+        result=compare.compare(runs,allow_drift=allow_drift)
+    except (ValueError,OSError) as exc:raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result,indent=2) if as_json else compare.render(result),nl=as_json)
+    return 0

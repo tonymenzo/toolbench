@@ -1,0 +1,3 @@
+name: standard
+user_prompt_file: user.md
+system_prompt_file: system.md

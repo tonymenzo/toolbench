@@ -8,6 +8,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+Evals: tasks judged by a written review instead of a rubric, run through the external
+pipeline, with the runs of one eval compared across toolkit versions. Hylo trials under
+Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
+
+### Added
+
+- **Evals** (`kind: eval` in `benchmark.yaml`): the rubric becomes optional, and
+  `expectations.quantities` (each with an optional sourced `context` value) and
+  `review.axes` say what a complete answer contains and what a reviewer answers.
+  Expectations stay in the benchmark directory and never reach a trial's workspace.
+  `toolbench external evaluate` on an eval without a rubric records the execution status
+  and artifacts with `grade: null`, `accepted: null`; `toolbench run` refuses it with
+  where to run it instead.
+- **`toolbench external review`**: a written review of a finished run. `--template`
+  prints the document for the run with the eval's axes and quantities and the run's
+  facts; `--file` validates it against the eval (every fault reported at once) and
+  stores it in `reviews/<id>.json` and `external-review.json`. Each expected quantity
+  gets its ratio to the context value; no score is derived.
+- **`toolbench external compare`**: runs of one task side by side (execution, model,
+  tool calls, cost, toolkits, grade, review) and the changes between consecutive runs.
+  Runs whose task differs are refused unless `--allow-drift`.
+- **`task_sha256`** in `external-run.json`: one digest of the benchmark's files,
+  dependencies, variant and prompts, independent of their location on disk.
+- **Hylo trials** (`toolbench external hylo`, extra `toolbench[hylo]`): the adapter on
+  the `hylo` package, with `hylo-native/`, `hylo-config.json`, `.hylo/tool-output/`,
+  the benchmark block `hylo:` and the trial schema `hylo-trial-1.0`.
+- **Toolkit sources in the trial record**: for every toolkit a Hylo session was
+  served, `execution.toolkits` (and `toolbase.sources` in `trial.json`) gives its
+  version and, for a linked source checkout, the git revision, whether it had
+  uncommitted changes and a digest of its content, read before and after the run
+  (`changed_during_run`).
+- `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
+
+### Changed
+
+- `toolbench external conjure` remains, as the same adapter on the `conjure` package
+  (Hylo before its 0.3.0) with that package's names. A `conjure:` benchmark block is
+  read by `external hylo` too; declaring both blocks is refused.
+- `examples/external/conjure.yaml` is now `examples/external/hylo.yaml`.
+
 ## [0.12.0] — 2026-10-22
 
 Workflows outside Toolbench's harnesses, graded with the benchmark's own checks, and Conjure

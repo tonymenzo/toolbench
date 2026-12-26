@@ -186,6 +186,23 @@ the run serves this page itself while it executes and prints the URL. The server
 the run and never writes to it. To watch a run on a remote machine,
 keep the default host and forward the port: `ssh -L 8765:localhost:8765 <host>`.
 
+## `toolbench external`
+
+Runs prepared, executed and judged outside the built-in harnesses. See
+[external workflows](../external-runs.md) and [evals](../guides/evals.md).
+
+| Command | What it does |
+| --- | --- |
+| `external prepare BENCHMARK RUN [--variant V] [--dependency-root DIR]...` | Create a run directory with the variant's seed, the prompts and the run's identity. |
+| `external hylo RUN --config FILE [--timeout S] [--preflight-only]` | Execute one Hylo root workflow in the run, then grade its artifacts. |
+| `external conjure RUN --config FILE ...` | The same adapter on the `conjure` package (Hylo before its 0.3.0). |
+| `external evaluate RUN [--execution-status completed\|failed\|timed_out]` | Grade a finished run with the benchmark's rubric; for an eval without one, record status and artifacts. |
+| `external record RUN` | Rebuild `trial.json` and `transcript.jsonl.gz` from the native session. |
+| `external review RUN --template` | Print the review document for the run, empty, with its guide. |
+| `external review RUN --file FILE` | Validate and store a written review (`-` reads standard input). |
+| `external compare RUN... [--allow-drift] [--json]` | Lay runs of one task side by side, with the changes between them. |
+| `external compare --under DIR` | The same for every run directly under `DIR`, in order of start. |
+
 ## Conventions
 
 - **Comma-separated lists** sweep an axis. `--loadouts a,b` runs both and reports a cell per

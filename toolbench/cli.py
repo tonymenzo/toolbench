@@ -356,6 +356,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     benchmark = _load_benchmark(args.benchmark)
     if benchmark is None:
         return 2
+    if not benchmark.graded:
+        # Every metric of `run` (reach, pass@k) is computed from rubric
+        # stages. A task with none is reviewed, through `toolbench external`.
+        print(f"{benchmark.name!r} is an eval without a rubric, so there is nothing "
+              "for `toolbench run` to grade. Run it with `toolbench external prepare` "
+              "and `toolbench external hylo`, then `toolbench external review`; or give "
+              "it a `rubric:`.", file=sys.stderr)
+        return 2
     bench_name = benchmark.name
     bench_dir = benchmark.BENCHMARK_DIR
 

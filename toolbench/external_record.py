@@ -1,6 +1,10 @@
-"""Toolbench trial records from a Conjure session.
+"""Toolbench trial records from a Hylo session.
 
-A Conjure trial keeps its native record under ``<run>/conjure-native/``: the
+Hylo was named Conjure before its 0.3.0; a run made with that package keeps
+its names (``conjure-native/``, ``.conjure/``), and every function here reads
+either (see ``toolbench.external_hylo.flavor_of``).
+
+A Hylo trial keeps its native record under ``<run>/hylo-native/``: the
 session journal (spawns, messages, grants, per-agent metadata), one event log
 per agent, the session manifest (software and toolkit versions) and, for Codex
 agents, Codex's own rollout files. :func:`write_records` reads that record and
@@ -10,8 +14,8 @@ writes, beside ``external-run.json``:
     what the trial ran and what it cost, per agent and in total: engine,
     model, how it was paid for, tokens with the cache, cost and
     API-equivalent cost, toolkits at spawn and every grant, tool-call counts;
-    the Toolbench, Conjure and Toolbase versions and the toolkits pinned and
-    served; execution status and timings.
+    the Toolbench, Hylo and Toolbase versions and the toolkits pinned and
+    served, each with the source it came from; execution status and timings.
 ``transcript.jsonl.gz``
     every event of every agent in time order: ``tool_call`` rows (the
     Toolbench transcript row: ``name``, ``args``, ``ok``, ``t``, plus the
@@ -31,7 +35,9 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 'conjure-trial-1.0'
+# 'hylo-trial-1.0' for a Hylo run, 'conjure-trial-1.0' for a Conjure run: the
+# same fields, with `toolbase.sources` added by the Hylo adapter.
+SCHEMA_VERSION = 'hylo-trial-1.0'
 TRANSCRIPT = 'transcript.jsonl.gz'
 TRIAL = 'trial.json'
 SUMMARY_CHARS = 1000
@@ -58,11 +64,17 @@ def _json(path: Path) -> Any:
         return None
 
 
+def _flavor(run: Path):
+    from toolbench.external_hylo import flavor_of
+    return flavor_of(run)
+
+
 def session_dir(run: Path) -> Path:
     """The trial's one native session directory."""
-    folders = [p for p in (run / 'conjure-native' / 'sessions').glob('*') if p.is_dir() and not p.is_symlink()]
+    flavor = _flavor(run)
+    folders = [p for p in (run / flavor.native / 'sessions').glob('*') if p.is_dir() and not p.is_symlink()]
     if len(folders) != 1:
-        raise ValueError(f'Expected one native Conjure session in {run}, found {len(folders)}')
+        raise ValueError(f'Expected one native {flavor.title} session in {run}, found {len(folders)}')
     return folders[0]
 
 
@@ -159,7 +171,7 @@ def _llm_models(config: dict) -> dict[str, str]:
 
 def _codex_searches(run: Path, agent: str) -> list[dict]:
     """Web searches a Codex agent made, with their results, from Codex's rollout."""
-    home = run / 'conjure-native' / 'codex_homes' / agent / 'sessions'
+    home = run / _flavor(run).native / 'codex_homes' / agent / 'sessions'
     out = []
     for path in sorted(home.rglob('*.jsonl')) if home.is_dir() else []:
         for rec in _jsonl(path):
@@ -268,9 +280,9 @@ def _agent_rows(run: Path, folder: Path, agent: dict, origin: float) -> tuple[li
 
 
 def overflow_path(run: Path, path: str | None) -> str | None:
-    """Where a tool's full output now is, relative to the run: Conjure writes
-    it under the agent's sandbox (``.conjure/tool-output/``), and the adapter
-    moves it out of the graded workspace to ``conjure-native/tool-output/``."""
+    """Where a tool's full output now is, relative to the run: Hylo writes
+    it under the agent's sandbox (``.hylo/tool-output/``), and the adapter
+    moves it out of the graded workspace to ``hylo-native/tool-output/``."""
     if not path:
         return None
     p, workspace = Path(path), run / 'workspace'
@@ -281,30 +293,40 @@ def overflow_path(run: Path, path: str | None) -> str | None:
             return p.relative_to(run).as_posix()
         except ValueError:
             return path
-    moved = run / 'conjure-native' / 'tool-output' / rel
-    return moved.relative_to(run).as_posix() if moved.exists() else ('workspace/' + rel.as_posix())
+    from toolbench.external_hylo import FLAVORS
+    for fl in FLAVORS:
+        moved = run / fl.native / 'tool-output' / rel
+        if moved.exists():
+            return moved.relative_to(run).as_posix()
+    return 'workspace/' + rel.as_posix()
 
 
-def relocate_tool_output(run: Path) -> list[str]:
-    """Move every ``.conjure/tool-output`` directory out of the workspace to
-    ``conjure-native/tool-output/``, keeping its path, so the graded
-    artifacts are the agents' work alone. Returns the moved directories."""
+def relocate_tool_output(run: Path, flavor=None) -> list[str]:
+    """Move every ``.hylo/tool-output`` directory out of the workspace to
+    ``hylo-native/tool-output/``, keeping its path, so the graded
+    artifacts are the agents' work alone. Returns the moved directories.
+
+    Without ``flavor`` the scratch directories of both generations are moved,
+    each to its own native directory.
+    """
     import shutil
+    from toolbench.external_hylo import FLAVORS
     run = Path(run).resolve()
     workspace, moved = run / 'workspace', []
-    for d in sorted(workspace.rglob('.conjure/tool-output')):
-        if d.is_symlink() or not d.is_dir():
-            continue
-        rel = d.relative_to(workspace)
-        target = run / 'conjure-native' / 'tool-output' / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(d), str(target))
-        moved.append(rel.as_posix())
-        try:
-            d.parent.rmdir()   # .conjure, when nothing else is in it
-        except OSError:
-            pass
-    return moved
+    for fl in ([flavor] if flavor is not None else FLAVORS):
+        for d in sorted(workspace.rglob(f'{fl.scratch}/tool-output')):
+            if d.is_symlink() or not d.is_dir():
+                continue
+            rel = d.relative_to(workspace)
+            target = run / fl.native / 'tool-output' / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(d), str(target))
+            moved.append(rel.as_posix())
+            try:
+                d.parent.rmdir()   # the scratch directory, when nothing else is in it
+            except OSError:
+                pass
+    return sorted(moved)
 
 
 def _open_call(tc, ts, who, origin, rows, pending, by_id, calls):
@@ -387,13 +409,14 @@ def _costs(agents: list[dict]) -> tuple[float | None, float | None, str]:
 
 
 def build(run: Path) -> tuple[dict, list[dict]]:
-    """The trial record and transcript rows for one Conjure run."""
+    """The trial record and transcript rows for one Hylo run."""
     run = Path(run).resolve()
+    flavor = _flavor(run)
     folder = session_dir(run)
     manifest = _json(run / 'external-run.json') or {}
     execution = manifest.get('execution') or {}
     session = _json(folder / 'manifest.json') or {}
-    config = _json(run / 'conjure-config.json') or session.get('config') or {}
+    config = _json(run / flavor.config_file) or session.get('config') or {}
     journal = _jsonl(folder / 'journal.jsonl')
     agents = _agents(journal)
     origin = execution.get('started_at') or (journal[0].get('ts') if journal else None)
@@ -435,7 +458,7 @@ def build(run: Path) -> tuple[dict, list[dict]]:
     for r in records:
         for name, n in r['tool_calls_by_name'].items():
             by_name[name] = by_name.get(name, 0) + n
-    applied = execution.get('benchmark_conjure') or {}
+    applied = execution.get(flavor.applied_key) or {}
     preflight = _json(run / 'preflight.json')
     pinned = None
     profile = run / '.toolbase' / 'loadouts' / f"{(applied.get('toolbase') or {}).get('loadout')}.yaml"
@@ -444,13 +467,15 @@ def build(run: Path) -> tuple[dict, list[dict]]:
         pinned = (yaml.safe_load(profile.read_text()) or {}).get('versions')
     environment = session.get('environment') or {}
     trial = {
-        'schema_version': SCHEMA_VERSION,
+        'schema_version': f'{flavor.name}-trial-1.0',
         'trial_id': manifest.get('run_id'),
         'benchmark': {k: (manifest.get('benchmark') or {}).get(k) for k in ('name', 'version', 'directory')}
-                     | {'variant': manifest.get('variant')},
+                     | {'variant': manifest.get('variant'), 'kind': manifest.get('kind'),
+                        'task_sha256': manifest.get('task_sha256')},
         'harness': {
-            'id': 'conjure', 'conjure_version': execution.get('conjure_version')
-                or (environment.get('packages') or {}).get('conjure-agents'),
+            'id': flavor.name, flavor.version_key: execution.get(flavor.version_key)
+                or (environment.get('packages') or {}).get(
+                    'conjure-agents' if flavor.name == 'conjure' else flavor.name),
             'packages': environment.get('packages'), 'clis': environment.get('clis'),
             'python': environment.get('python'), 'platform': environment.get('platform'),
             'toolbench': execution.get('toolbench') or toolbench_identity(),
@@ -460,8 +485,10 @@ def build(run: Path) -> tuple[dict, list[dict]]:
             'loadout': (applied.get('toolbase') or {}).get('loadout') or (config.get('toolbase') or {}).get('loadout'),
             'profile_sha256': (applied.get('toolbase') or {}).get('profile_sha256'),
             'pinned': pinned,
-            # What Conjure's Toolbase served the session, from its manifest.
+            # What the session's Toolbase served, from its manifest.
             'served': (session.get('toolbase') or {}).get('toolkits'),
+            # Where each served toolkit came from (toolbench.toolkit_identity).
+            'sources': execution.get('toolkits'),
             'authority': (session.get('toolbase') or {}).get('authority'),
             'preflight': preflight,
         },
@@ -489,15 +516,15 @@ def build(run: Path) -> tuple[dict, list[dict]]:
             'resolved_model': root['model'] if root else None,
         },
         'artifacts': {'transcript': TRANSCRIPT, 'native': folder.relative_to(run).as_posix(),
-                      'tool_output': 'conjure-native/tool-output'
-                      if (run / 'conjure-native' / 'tool-output').is_dir() else None,
+                      'tool_output': f'{flavor.native}/tool-output'
+                      if (run / flavor.native / 'tool-output').is_dir() else None,
             'tool_output_moved': execution.get('tool_output_moved')},
     }
     return trial, rows
 
 
 def write_records(run: Path) -> dict:
-    """Write trial.json and transcript.jsonl.gz for a Conjure run; return the trial."""
+    """Write trial.json and transcript.jsonl.gz for a Hylo run; return the trial."""
     run = Path(run).resolve()
     trial, rows = build(run)
     tmp = run / (TRANSCRIPT + '.tmp')

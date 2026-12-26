@@ -21,6 +21,11 @@ assets without duplicating directories (e.g. a shape-only or yield-only
 grading of the same underlying task). Inheritance is depth-1 by design:
 a parent must be self-contained, so overlay chains can't accumulate.
 Identity keys (`name`, `version`, `description`) are never inherited.
+
+`kind: eval` declares a task that is reviewed rather than graded: its
+`rubric:` is optional, and its `expectations:` and `review:` blocks say what
+a complete answer contains and what a reviewer looks at (see
+`toolbench/core/eval_spec.py`). The default kind, `benchmark`, is unchanged.
 """
 
 import copy
@@ -29,6 +34,7 @@ from pathlib import Path
 import yaml
 
 from toolbench.core.artifact_policy import ArtifactPolicy
+from toolbench.core.eval_spec import KINDS, EvalSpec
 from toolbench.core.task import Rubric, Task
 from toolbench.core.variant import Variant, discover_variants
 
@@ -52,18 +58,23 @@ def _load_layer(bench_dir: Path) -> dict:
         cfg["ground_truth"] = {**gt, "dir": str((bench_dir / gt["dir"]).resolve())}
     if cfg.get("checks"):
         cfg["checks"] = str((bench_dir / cfg["checks"]).resolve())
-    # `conjure:` (see toolbench/external_conjure.py): what a Conjure trial of
-    # this benchmark needs. Its file paths anchor at the declaring yaml too.
-    cj = cfg.get("conjure")
-    if isinstance(cj, dict):
-        cj = dict(cj)
-        if cj.get("runtime"):
-            cj["runtime"] = str((bench_dir / cj["runtime"]).resolve())
-        if isinstance(cj.get("toolbase"), dict) and cj["toolbase"].get("profile"):
-            cj["toolbase"] = {**cj["toolbase"], "profile": str((bench_dir / cj["toolbase"]["profile"]).resolve())}
-        if isinstance(cj.get("preflight"), dict) and cj["preflight"].get("module"):
-            cj["preflight"] = {**cj["preflight"], "module": str((bench_dir / cj["preflight"]["module"]).resolve())}
-        cfg["conjure"] = cj
+    # `hylo:` (see toolbench/external_hylo.py): what a Hylo trial of this
+    # benchmark needs. Its file paths anchor at the declaring yaml too.
+    # `conjure:` is the same block under Hylo's name before its 0.3.0.
+    for key in ("hylo", "conjure"):
+        block = cfg.get(key)
+        if not isinstance(block, dict):
+            continue
+        block = dict(block)
+        if block.get("runtime"):
+            block["runtime"] = str((bench_dir / block["runtime"]).resolve())
+        if isinstance(block.get("toolbase"), dict) and block["toolbase"].get("profile"):
+            block["toolbase"] = {**block["toolbase"],
+                                 "profile": str((bench_dir / block["toolbase"]["profile"]).resolve())}
+        if isinstance(block.get("preflight"), dict) and block["preflight"].get("module"):
+            block["preflight"] = {**block["preflight"],
+                                  "module": str((bench_dir / block["preflight"]["module"]).resolve())}
+        cfg[key] = block
     return cfg
 
 
@@ -97,8 +108,29 @@ class YamlBenchmark(Task):
         self.default_harness = self.cfg.get("default_harness")
         self.default_loadout = self.cfg.get("default_loadout")
 
+        self.kind = self.cfg.get("kind", "benchmark")
+        if self.kind not in KINDS:
+            raise ValueError(
+                f"benchmark {self.name!r}: unknown kind {self.kind!r}; "
+                f"expected one of {list(KINDS)}."
+            )
+        for block in ("expectations", "review"):
+            if self.kind == "benchmark" and self.cfg.get(block) is not None:
+                raise ValueError(
+                    f"benchmark {self.name!r}: `{block}:` belongs to an eval; "
+                    "add `kind: eval` to use it."
+                )
         self.rubric = Rubric.from_block(self.cfg.get("rubric"))
-        self.rubric.validate()
+        # An eval is judged by a written review, so its rubric is optional;
+        # one that is given is validated and graded like a benchmark's.
+        if self.kind == "benchmark" or self.rubric.stages:
+            self.rubric.validate()
+        try:
+            self.eval_spec = (EvalSpec.from_blocks(self.cfg.get("expectations"),
+                                                   self.cfg.get("review"))
+                              if self.kind == "eval" else None)
+        except ValueError as e:
+            raise ValueError(f"benchmark {self.name!r}: {e}") from e
 
         # What sandbox cleanup preserves for regrade. Defaults cover the
         # common artifact types; a benchmark whose deliverables fall
@@ -168,6 +200,11 @@ class YamlBenchmark(Task):
         out = copy.deepcopy(self.cfg)
         out["extends"] = str(self.extends_dir) if self.extends_dir else None
         return out
+
+    @property
+    def graded(self) -> bool:
+        """Whether a trial of this task gets a rule grade (it has a rubric)."""
+        return bool(self.rubric.stages)
 
     def _resolve(self, rel: str | None) -> Path | None:
         return (self.BENCHMARK_DIR / rel).resolve() if rel else None
