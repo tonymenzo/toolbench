@@ -359,3 +359,105 @@ def test_spec_round_trip():
     spec = EvalSpec.from_blocks({"quantities": [{"id": "q", "context": {"value": 1.0, "source": "s"}}]}, None)
     assert spec.to_dict()["quantities"][0]["context"] == {"value": 1.0, "source": "s"}
     assert spec.quantity("q").id == "q" and spec.quantity("z") is None
+
+
+# ------------------------------------------------------------------ edge cases
+
+
+def test_null_entries_do_not_pass_for_answers(eval_dir, tmp_path):
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    finished(run)
+    with pytest.raises(review.ReviewError) as caught:
+        review.submit(run, document(axes={a["id"]: None for a in DEFAULT_AXES},
+                                    quantities={"width": None, "lifetime": None}))
+    text = str(caught.value)
+    assert text.count("is not answered") == 3 and text.count("is not addressed") == 2
+
+
+@pytest.mark.parametrize("entry,match", [
+    ({"reported": False, "value": 3.0, "note": "n"}, "keep one"),
+    ({"value": 1.0, "unit": 5, "where": "f"}, "`unit` must be text"),
+])
+def test_contradictory_quantity_entries_are_refused(eval_dir, tmp_path, entry, match):
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    finished(run)
+    with pytest.raises(review.ReviewError, match=match):
+        review.submit(run, document(quantities={"width": entry, "lifetime": {"reported": False, "note": "n"}}))
+
+
+def test_reviewer_name_is_matched_whatever_its_case(eval_dir, tmp_path):
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    finished(run)
+    with pytest.raises(review.ReviewError, match="is an agent of this run"):
+        review.submit(run, document(reviewer={"name": "Root"}))
+
+
+def test_a_template_filled_for_another_run_is_refused(eval_dir, tmp_path):
+    one, two = tmp_path / "r1", tmp_path / "r2"
+    for run in (one, two):
+        prepare(eval_dir, run)
+        finished(run)
+    filled = review.template(one)
+    filled["review"] = document()
+    with pytest.raises(ValueError, match="written for run"):
+        review.submit(two, filled)
+    assert review.submit(one, filled)["run_id"] == read(one / "external-run.json")["run_id"]
+
+
+def test_json_numbers_without_a_dot_are_numbers(eval_dir, tmp_path):
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    finished(run)
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(document(quantities={
+        "width": {"value": 1e-05, "unit": "GeV", "where": "f"}, "lifetime": {"reported": False, "note": "n"}})))
+    assert "1e-05" in path.read_text()
+    out = CliRunner().invoke(cli, ["external", "review", str(run), "--file", str(path)])
+    assert out.exit_code == 0, out.output
+    b = YamlBenchmark(make_eval(tmp_path, EVAL.replace("4.0e-3", "4e-3"), name="nodot"))
+    assert b.eval_spec.quantity("width").context["value"] == pytest.approx(4e-3)
+
+
+def test_ungraded_evaluate_exit_code_follows_the_execution(eval_dir, tmp_path):
+    for status, code in (("completed", 0), ("failed", 1)):
+        run = tmp_path / status
+        prepare(eval_dir, run)
+        # `main` is the entry point; it turns a command's return value into the exit code.
+        from toolbench.cli import main
+        assert main(["external", "evaluate", str(run), "--execution-status", status]) == code
+
+
+def test_files_named_by_path_are_part_of_the_task(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "rt.yaml").write_text("runtime:\n  max_depth: 1\n")
+    b = make_eval(tmp_path, EVAL + "hylo:\n  runtime: ../shared/rt.yaml\n")
+    first = prepare(b, tmp_path / "r1")
+    assert first["references"]["hylo.runtime"]
+    (shared / "rt.yaml").write_text("runtime:\n  max_depth: 2\n")
+    with pytest.raises(ValueError, match="names by path"):
+        evaluate(tmp_path / "r1", "completed")
+    assert prepare(b, tmp_path / "r2")["task_sha256"] != first["task_sha256"]
+
+
+def test_os_droppings_do_not_change_the_task(eval_dir, tmp_path):
+    first = prepare(eval_dir, tmp_path / "r1")
+    (eval_dir / ".DS_Store").write_bytes(b"\0")
+    (eval_dir / "variants/.DS_Store").write_bytes(b"\0")
+    assert prepare(eval_dir, tmp_path / "r2")["task_sha256"] == first["task_sha256"]
+    assert evaluate(tmp_path / "r1", "completed")["graded"] is False     # and no drift
+
+
+def test_runs_prepared_before_these_records_still_work(eval_dir, tmp_path):
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    manifest = finished(run)
+    for key in ("task_sha256", "kind", "graded", "references"):
+        manifest.pop(key)
+    write(run / "external-run.json", manifest)
+    assert review.submit(run, document())["task_sha256"] is None
+    assert compare.row(run)["task_sha256"] and compare.render(compare.compare([run]))
+    assert evaluate(run)["grade"] is None

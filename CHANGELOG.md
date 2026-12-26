@@ -39,6 +39,21 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   version and, for a linked source checkout, the git revision, whether it had
   uncommitted changes and a digest of its content, read before and after the run
   (`changed_during_run`).
+- **The system under test as an operator input**: `toolbench external hylo
+  --toolbase-profile FILE [--toolbase-loadout NAME]` serves the root that loadout in
+  place of the benchmark's, so one task runs on successive toolkit versions with an
+  unchanged `task_sha256`. A variant with no system prompt keeps the configured root
+  prompt (`execution.role_prompt`), for a system whose own prompt is under test.
+- **`--max-cost-usd`** on `external hylo`: stops the trial once the session's recorded
+  spend reaches it (`execution.stopped_by: cost_limit`).
+- **`references`** in `external-run.json`: digests of the files a benchmark names by
+  path (`checks`, `ground_truth.dir`, the `hylo:` block's files), which may sit outside
+  its directory. They are part of `task_sha256`, and their drift is refused.
+- **A Toolbase toolkit** in `toolkit/` (`tb install -e toolkit`): `DefineEval`,
+  `CheckEval`, `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials`, `ReadTrial`,
+  `CompareTrials`, `ReviewTemplate`, `SubmitReview`, `GradeTrial`, in four bundles
+  (`define`, `run`, `read`, `judge`) so that roles can be kept apart by grants, with
+  the skill `running_evals`.
 - `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
 
 ### Changed
@@ -47,6 +62,8 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   (Hylo before its 0.3.0) with that package's names. A `conjure:` benchmark block is
   read by `external hylo` too; declaring both blocks is refused.
 - `examples/external/conjure.yaml` is now `examples/external/hylo.yaml`.
+- Benchmark and workspace inventories leave out `.DS_Store`, `Thumbs.db` and
+  `desktop.ini`, so opening a benchmark directory in a file browser is no longer drift.
 
 ## [0.12.0] — 2026-10-22
 

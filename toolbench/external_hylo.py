@@ -27,6 +27,14 @@ the benchmark's preflight and writes run/preflight.json. A failed preflight
 ends the trial before the model is called; its execution is recorded as failed
 with ``invalid_trial: true`` (a provisioning problem, not an agent result).
 
+What is under test can also come from the operator rather than the benchmark:
+``profile`` (``--toolbase-profile``) is a loadout file used in place of the
+benchmark's, so one task can be run on successive versions of a toolkit without
+the task changing. A variant with no system prompt leaves the root's role
+prompt to the operator's configuration (recorded with its digest), for a system
+whose own prompt is part of what is tested. ``max_cost_usd`` stops the trial
+once the session's recorded spend reaches it.
+
 After the run the adapter records which source each served toolkit came from
 (``toolbench.toolkit_identity``) and writes the trial record (``trial.json``)
 and its transcript (``transcript.jsonl.gz``) from the native session; see
@@ -96,7 +104,7 @@ def flavor_of(run: Path) -> Flavor:
 
 
 def execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_only=False,
-            flavor: Flavor = HYLO):
+            flavor: Flavor = HYLO, profile=None, loadout=None, max_cost_usd=None):
     lock = Path(run_dir).resolve() / ".execution-lock"
     try:
         lock.mkdir()
@@ -105,7 +113,8 @@ def execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_only
     cwd = os.getcwd()
     try:
         return _execute(run_dir, config_path, timeout=timeout, builder=builder,
-                        preflight_only=preflight_only, flavor=flavor)
+                        preflight_only=preflight_only, flavor=flavor, profile=profile,
+                        loadout=loadout, max_cost_usd=max_cost_usd)
     finally:
         os.chdir(cwd)
         lock.rmdir()
@@ -222,10 +231,53 @@ def benchmark_block(benchmark, flavor: Flavor) -> dict:
     return cfg.get(flavor.name) or {}
 
 
+def _operator_toolbase(profile, loadout) -> dict:
+    """The operator's loadout file as a toolbase spec, named as the file names itself."""
+    path = Path(profile).resolve()
+    data = yaml.safe_load(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("Toolbase profile must be a mapping")
+    name = loadout or data.get("name") or path.stem
+    return {"loadout": str(name), "profile": str(path)}
+
+
+def mark_abandoned(run_dir, reason="Execution stopped before the adapter finished") -> dict:
+    """Close the record of a run whose adapter process is gone.
+
+    A process killed outright leaves its run ``running`` and locked. This
+    records it as failed, releases the lock and builds what records the native
+    session allows. It refuses a run that is not ``running``; the caller is
+    responsible for knowing the process has ended.
+    """
+    run = Path(run_dir).resolve()
+    manifest = read(run / "external-run.json")
+    execution = manifest["execution"]
+    if execution.get("status") != "running":
+        raise ValueError(f"Run is not running (status {execution.get('status')!r})")
+    flavor = flavor_of(run)
+    execution.update(status="failed", error=reason, ended_at=now(), abandoned=True,
+                     native_traces=flavor.native, status_source=flavor.adapter)
+    write(run / "external-run.json", manifest)
+    try:
+        (run / ".execution-lock").rmdir()
+    except OSError:
+        pass
+    try:
+        from toolbench.external_record import relocate_tool_output, write_records
+        relocate_tool_output(run, flavor)
+        write_records(run)
+    except Exception as exc:
+        manifest["execution"]["records_error"] = f"{type(exc).__name__}: {exc}"
+        write(run / "external-run.json", manifest)
+    return manifest
+
+
 def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_only=False,
-             flavor: Flavor = HYLO):
+             flavor: Flavor = HYLO, profile=None, loadout=None, max_cost_usd=None):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("Timeout must be finite and positive")
+    if max_cost_usd is not None and (not math.isfinite(max_cost_usd) or max_cost_usd <= 0):
+        raise ValueError("Cost limit must be finite and positive")
     run = Path(run_dir).resolve()
     manifest = read(run / "external-run.json")
     benchmark, _ = verify(run, manifest)
@@ -234,12 +286,19 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
     data = yaml.safe_load(Path(config_path).read_text())
     if not isinstance(data, dict):
         raise ValueError(f"{flavor.title} configuration must be a mapping")
-    spec = benchmark_block(benchmark, flavor)
+    spec = dict(benchmark_block(benchmark, flavor))
     applied = {}
+    if profile is not None:
+        # The operator's loadout replaces the benchmark's: the system under
+        # test is theirs to choose, and the task stays what it was.
+        spec["toolbase"] = _operator_toolbase(profile, loadout)
+    elif loadout is not None:
+        raise ValueError("A loadout name needs the profile file it names")
     if spec.get("runtime"):
         applied["runtime_sha256"] = _overlay(data, spec["runtime"], flavor)
     if spec.get("toolbase"):
         applied["toolbase"] = _provision_toolbase(data, run, spec["toolbase"])
+        applied["toolbase"]["declared_by"] = "operator" if profile is not None else "benchmark"
     # Toolbase resolves version pins from the project above the working
     # directory; run from the trial so it finds the one provisioned above.
     os.chdir(run)
@@ -269,7 +328,7 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         from toolbench.toolkit_identity import identities, pinned_versions
         toolkits_before = identities(pinned_versions(run))
     except Exception:
-        toolkits_before = None
+        identities, toolkits_before = (lambda versions: {}), None
 
     package = flavor.module()
     config_module = flavor.module("config")
@@ -282,7 +341,15 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         raise ValueError(f"Pin the {flavor.title} root engine explicitly")
     # Benchmark prompts are authoritative. Workflow instructions belong in the
     # benchmark variant, not an unrecorded replacement prompt in adapter config.
-    root["role_prompt"] = prompts["system"]
+    # A variant with no system prompt tests a system that brings its own: the
+    # configured role prompt stays, and its digest is recorded.
+    if prompts["system"].strip():
+        root["role_prompt"] = prompts["system"]
+        role_prompt = {"source": "benchmark"}
+    else:
+        import hashlib
+        role_prompt = {"source": "config", "sha256": hashlib.sha256(
+            str(root.get("role_prompt") or "").encode()).hexdigest()}
     root["sandbox_dir"] = str(run / "workspace")
     runtime_cfg = data.setdefault("runtime", {})
     runtime_cfg["store_dir"] = str(run / flavor.native)
@@ -301,6 +368,7 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         status="running", engine=flavor.name,
         models={"root": cfg.root.model, "llm": cfg.root.llm},
         config_sha256=digest(run / flavor.config_file), started_at=now(),
+        role_prompt=role_prompt, limits={"timeout_s": timeout, "max_cost_usd": max_cost_usd},
         toolbench=toolbench_identity(),
         **{flavor.version_key: package.__version__, flavor.applied_key: applied})
     write(run / "external-run.json", manifest)
@@ -332,6 +400,15 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
             write_manifest = flavor.module("provenance").write_manifest
             write_manifest(Path(runtime.session_dir or session), name=manifest["run_id"],
                            config=cfg, runtime=runtime)
+        # Now that the session says what it is served, take the sources of
+        # those toolkits too, pinned or not; still before any model call.
+        try:
+            from toolbench.toolkit_identity import served_versions
+            served = served_versions(run, flavor)
+            if served:
+                toolkits_before = {**(toolkits_before or {}), **identities(served)}
+        except Exception:
+            pass
         runtime.send_external(to=addr, body=prompts["user"])
         seq = runtime.record_for(addr).inbox.latest_seq()
         deadline = time.monotonic() + timeout
@@ -339,10 +416,21 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         # exists (e.g. it announced a step and stopped) gets one reminder.
         deliverable = spec.get("deliverable")
         nudges = []
+        cost_checked = 0.0
         while time.monotonic() < deadline:
             record = runtime.record_for(addr)
             if record.status in {"error", "terminated"}:
                 break
+            if max_cost_usd is not None and time.monotonic() - cost_checked > 5.0:
+                cost_checked = time.monotonic()
+                try:
+                    spent = runtime.total_cost()
+                except Exception:
+                    spent = None
+                if spent is not None and spent >= max_cost_usd:
+                    error = f"Cost limit reached: ${spent:.2f} of ${max_cost_usd:.2f}"
+                    manifest["execution"]["stopped_by"] = "cost_limit"
+                    break
             if runtime.wait_for_idle(addr, seq, timeout_s=min(.25, max(.001, deadline - time.monotonic()))):
                 if runtime.record_for(addr).status != "idle":
                     break

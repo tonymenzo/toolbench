@@ -148,6 +148,28 @@ in the system under test. `--allow-drift` compares anyway and marks the result.
 No statistics are computed. Several runs of one version are listed one by one; for
 paired statistics over many trials, give the task a rubric and use `toolbench run`.
 
+## One eval, successive versions of a toolkit
+
+The eval states the task; what is under test is given when the trial is started:
+
+```sh
+toolbench external prepare path/to/eval runs/dev-2
+toolbench external hylo runs/dev-2 --config hylo.yaml --timeout 3600 \
+    --toolbase-profile candidate-dev-2.yaml --max-cost-usd 20
+```
+
+`candidate-dev-2.yaml` is a Toolbase loadout file with its `versions:` pins. The task
+digest does not depend on it, so the runs compare, and each run records the versions and
+source revisions it was served. A variant with no system prompt leaves the root's prompt
+to `hylo.yaml`, which is how a system is tested with the prompt it already has.
+
+## As tools for an agent
+
+`toolkit/` is a Toolbase toolkit that offers all of this as tools (`DefineEval`,
+`StartTrial`, `ReadTrial`, `SubmitReview`, `CompareTrials` and others) in four bundles,
+`define`, `run`, `read` and `judge`, with a skill on how to use them. See
+`toolkit/README.md`.
+
 ## From Python
 
 ```python

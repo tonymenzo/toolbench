@@ -61,7 +61,8 @@ def content_digest(root: Path) -> tuple[str, int]:
 
     A symlink contributes its target text, never the file it points to; a
     listed file that is missing (deleted but still tracked) contributes its
-    absence.
+    absence; a nested repository or submodule contributes the digest of its
+    own files.
     """
     root = Path(root)
     h = hashlib.sha256()
@@ -70,6 +71,9 @@ def content_digest(root: Path) -> tuple[str, int]:
         p = root / name
         if p.is_symlink():
             entry = "link:" + str(p.readlink())
+        elif p.is_dir():
+            # A nested repository or submodule: git lists it as one entry.
+            entry = "tree:" + content_digest(p)[0]
         elif p.is_file():
             entry = _file_digest(p)
         else:

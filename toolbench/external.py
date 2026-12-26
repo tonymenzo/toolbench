@@ -49,7 +49,7 @@ def inventory(root,*,allow_internal_links=False,escaping_links='reject'):
             elif not target.exists():entry['broken']=True
             result[p.relative_to(root).as_posix()]=entry
             continue
-        if p.is_file() and not any(x in {'.git','__pycache__','.pytest_cache'} for x in p.relative_to(root).parts):
+        if p.is_file() and p.name not in JUNK and not any(x in {'.git','__pycache__','.pytest_cache'} for x in p.relative_to(root).parts):
             result[p.relative_to(root).as_posix()]=digest(p)
     return result
 
@@ -62,6 +62,27 @@ def write(path,value):
 
 def read(path):return json.loads(Path(path).read_text())
 def now():return time.time()
+
+
+# Files an operating system drops into a directory someone has looked at.
+JUNK={'.DS_Store','Thumbs.db','desktop.ini'}
+
+
+def references(b):
+    """Digests of the files a benchmark names by path, keyed by the key that
+    names them. A benchmark may point outside its own directory (shared checks,
+    a runtime overlay); those files are part of the task all the same."""
+    def entry(path):
+        path=Path(path)
+        if path.is_dir():return inventory(path,allow_internal_links=True,escaping_links='record')
+        return digest(path) if path.is_file() else None
+    named={'checks':b.checks_module_path(),'ground_truth.dir':b.ground_truth_dir}
+    for key in ('hylo','conjure'):
+        block=b.cfg.get(key) if isinstance(b.cfg.get(key),dict) else {}
+        named[f'{key}.runtime']=block.get('runtime')
+        named[f'{key}.toolbase.profile']=(block.get('toolbase') or {}).get('profile')
+        named[f'{key}.preflight.module']=(block.get('preflight') or {}).get('module')
+    return {k:entry(v) for k,v in named.items() if v}
 
 
 def benchmark_identity(b):
@@ -81,7 +102,7 @@ def task_digest(manifest):
     # extends), which is part of the task; dependency roots have no order.
     document={'name':bench['name'],'version':bench['version'],'variant':manifest['variant'],
               'prompts_sha256':manifest['prompts_sha256'],
-              'files':list(bench['files'].values()),
+              'files':list(bench['files'].values()),'references':manifest.get('references') or {},
               'dependencies':sorted(json.dumps(v,sort_keys=True) for v in (manifest.get('dependencies') or {}).values())}
     return hashlib.sha256(json.dumps(document,sort_keys=True).encode()).hexdigest()
 
@@ -97,7 +118,7 @@ def prepare(benchmark,run_dir,variant=None,dependency_roots=()):
     prompts={'system':v.read_system_prompt(),'user':v.read_user_prompt()}
     write(run/'prompts.json',prompts)
     manifest={'schema_version':'1.0','mode':'external','run_id':str(uuid.uuid4()),'kind':b.kind,'graded':b.graded,
-              'benchmark':benchmark_identity(b),'dependencies':dependencies,'variant':v.name,'inputs':inventory(workspace),
+              'benchmark':benchmark_identity(b),'references':references(b),'dependencies':dependencies,'variant':v.name,'inputs':inventory(workspace),
               'prompts_sha256':digest(run/'prompts.json'),'created_at':now(),
               'execution':{'status':'prepared','engine':None,'models':None,'config_sha256':None,
                            'started_at':None,'ended_at':None,'tokens':None,'cost_usd':None},
@@ -110,6 +131,8 @@ def prepare(benchmark,run_dir,variant=None,dependency_roots=()):
 def verify(run,manifest):
     b=YamlBenchmark(manifest['benchmark']['directory'])
     if benchmark_identity(b)!=manifest['benchmark']:raise ValueError('Benchmark/reference drift; prepare a new run')
+    # Runs prepared before references were recorded have none to compare.
+    if 'references' in manifest and references(b)!=manifest['references']:raise ValueError('Benchmark/reference drift (a file the benchmark names by path changed); prepare a new run')
     if digest(run/'prompts.json')!=manifest['prompts_sha256']:raise ValueError('Prompt drift')
     for path,expected in manifest.get('dependencies',{}).items():
         if inventory(Path(path))!=expected:raise ValueError('Benchmark dependency drift')
@@ -174,7 +197,7 @@ def _report(result):
     click.echo(json.dumps({k:result[k] for k in ['run_id','execution_status','accepted','grade']},indent=2))
     if not result.get('graded',True):
         click.echo('No rubric: this run is judged by a review. See `toolbench external review --help`.',err=True)
-        return 0
+        return 0 if result['execution_status']=='completed' else 1
     return 0 if result['accepted'] else 1
 
 
@@ -205,14 +228,15 @@ def record_command(run_dir):
                            'cost_usd':trial['totals']['cost_usd'],'billing':trial['totals']['billing']},indent=2))
 
 
-def _adapter(flavor,run_dir,config,timeout,preflight_only):
+def _adapter(flavor,run_dir,config,timeout,preflight_only,toolbase_profile=None,toolbase_loadout=None,max_cost_usd=None):
     from toolbench.external_hylo import execute
+    system=dict(flavor=flavor,profile=toolbase_profile,loadout=toolbase_loadout)
     if preflight_only:
-        try:click.echo(json.dumps(execute(run_dir,config,timeout=timeout,preflight_only=True,flavor=flavor),indent=2))
+        try:click.echo(json.dumps(execute(run_dir,config,timeout=timeout,preflight_only=True,**system),indent=2))
         except (ValueError,OSError,ImportError) as exc:raise click.ClickException(str(exc)) from exc
         return 0
     try:
-        execute(run_dir,config,timeout=timeout,flavor=flavor)
+        execute(run_dir,config,timeout=timeout,max_cost_usd=max_cost_usd,**system)
         result=evaluate(run_dir)
     except (ValueError,OSError,ImportError) as exc:raise click.ClickException(str(exc)) from exc
     return _report(result)
@@ -224,24 +248,27 @@ def _adapter_options(command):
         click.option('--config',required=True,type=click.Path(exists=True,dir_okay=False)),
         click.option('--timeout',type=click.FloatRange(min=0,min_open=True),default=3600.,show_default=True),
         click.option('--preflight-only',is_flag=True,help="Provision and run the benchmark's preflight; no model calls, no grading."),
+        click.option('--toolbase-profile',type=click.Path(exists=True,dir_okay=False),help="A Toolbase loadout file to serve the root, in place of the benchmark's: the system under test."),
+        click.option('--toolbase-loadout',help='Name for --toolbase-profile (default: the name in the file).'),
+        click.option('--max-cost-usd',type=click.FloatRange(min=0,min_open=True),help="Stop the trial once the session's recorded spend reaches this."),
     ]):command=option(command)
     return command
 
 
 @external.command('hylo')
 @_adapter_options
-def hylo_command(run_dir,config,timeout,preflight_only):
+def hylo_command(run_dir,config,timeout,preflight_only,toolbase_profile,toolbase_loadout,max_cost_usd):
     """Execute one Hylo root workflow, then grade its artifacts."""
     from toolbench.external_hylo import HYLO
-    return _adapter(HYLO,run_dir,config,timeout,preflight_only)
+    return _adapter(HYLO,run_dir,config,timeout,preflight_only,toolbase_profile,toolbase_loadout,max_cost_usd)
 
 
 @external.command('conjure')
 @_adapter_options
-def conjure_command(run_dir,config,timeout,preflight_only):
+def conjure_command(run_dir,config,timeout,preflight_only,toolbase_profile,toolbase_loadout,max_cost_usd):
     """The same adapter on the `conjure` package (Hylo before its 0.3.0)."""
     from toolbench.external_hylo import CONJURE
-    return _adapter(CONJURE,run_dir,config,timeout,preflight_only)
+    return _adapter(CONJURE,run_dir,config,timeout,preflight_only,toolbase_profile,toolbase_loadout,max_cost_usd)
 
 
 @external.command('review')
@@ -262,9 +289,9 @@ def review_command(run_dir,show_template,file_):
         if show_template:
             click.echo(json.dumps(review.template(run_dir),indent=2));return 0
         text=click.get_text_stream('stdin').read() if file_=='-' else Path(file_).read_text()
-        document=yaml.safe_load(text)
-        # A filled template is accepted whole: its "review" key is the document.
-        if isinstance(document,dict) and set(document)>={'review','guide','run'}:document=document['review']
+        # JSON first: YAML reads a JSON number such as 1e-05 as text.
+        try:document=json.loads(text)
+        except ValueError:document=yaml.safe_load(text)
         record=review.submit(run_dir,document)
     except (ValueError,OSError,yaml.YAMLError) as exc:raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps({'review_id':record['review_id'],'run_id':record['run_id'],

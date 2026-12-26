@@ -147,7 +147,7 @@ def _check_axes(doc, spec: EvalSpec, problems: list[str]) -> dict:
         problems.append("`axes` must be a mapping from axis id to {verdict, justification}")
         return {}
     wanted = [a.id for a in spec.axes]
-    for missing in [a for a in wanted if a not in axes]:
+    for missing in [a for a in wanted if axes.get(a) is None]:
         problems.append(f"axis {missing!r} is not answered")
     for extra in [a for a in axes if a not in wanted]:
         problems.append(f"axis {extra!r} is not an axis of this eval (axes: {wanted})")
@@ -174,7 +174,7 @@ def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
         problems.append("`quantities` must be a mapping from quantity id to its entry")
         return {}
     wanted = [q.id for q in spec.quantities]
-    for missing in [q for q in wanted if q not in given]:
+    for missing in [q for q in wanted if given.get(q) is None]:
         problems.append(f"quantity {missing!r} is not addressed: give its value, "
                         'or {"reported": false, "note": ...}')
     for extra in [q for q in given if q not in wanted]:
@@ -189,6 +189,8 @@ def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
             continue
         record = {"description": quantity.description, "expected_unit": quantity.unit}
         if entry.get("reported") is False:
+            if entry.get("value") is not None:
+                problems.append(f"quantity {quantity.id!r}: it has a value and is marked not reported; keep one")
             if not _text(entry.get("note")):
                 problems.append(f"quantity {quantity.id!r}: say in `note` why it is not reported")
             record.update(reported=False, note=_text(entry.get("note")))
@@ -202,6 +204,9 @@ def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
         if not _text(entry.get("where")):
             problems.append(f"quantity {quantity.id!r}: say in `where` which file or call of the run gives it")
         unit = entry.get("unit", quantity.unit)
+        if unit is not None and not isinstance(unit, str):
+            problems.append(f"quantity {quantity.id!r}: `unit` must be text")
+            unit = None
         record.update(reported=True, value=value, unit=unit, where=_text(entry.get("where")),
                       note=_text(entry.get("note")))
         record.update(_against_context(quantity, value, unit))
@@ -267,9 +272,9 @@ def _check_reviewer(doc, run: Path, problems: list[str]) -> dict:
     trial_file = run / "trial.json"
     if kind == "agent" and trial_file.is_file():
         from toolbench.external import read
-        took_part = {str(a.get(k)) for a in read(trial_file).get("agents") or []
+        took_part = {str(a.get(k)).strip().casefold() for a in read(trial_file).get("agents") or []
                      for k in ("id", "label") if a.get(k)}
-        if name in took_part:
+        if name.casefold() in took_part:
             problems.append(f"reviewer {name!r} is an agent of this run; a run is reviewed by someone else")
     out = {"name": name, "kind": kind}
     if _text(reviewer.get("note")):
@@ -318,6 +323,13 @@ def submit(run_dir, document: dict) -> dict:
     """Validate a review of this run and store it. Returns the stored record."""
     from toolbench.external import now, write
     run, manifest, benchmark = _load(run_dir)
+    # A filled template is accepted whole: its "review" key is the document,
+    # and its "run" key says which run it was written for.
+    if isinstance(document, dict) and set(document) >= {"review", "run"}:
+        written_for = (document.get("run") or {}).get("run_id")
+        if written_for != manifest["run_id"]:
+            raise ValueError(f"This review was written for run {written_for}, not {manifest['run_id']}")
+        document = document["review"]
     if (run / ".execution-lock").exists():
         raise ValueError("Execution is still locked; a run is reviewed once it has ended")
     status = (manifest.get("execution") or {}).get("status")

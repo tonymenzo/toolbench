@@ -165,6 +165,13 @@ def _quantity(index: int, raw) -> Quantity:
         unknown = set(context) - {"value", "source", "note"}
         if unknown:
             raise ValueError(f"{where}.context: unknown keys {sorted(unknown)}")
+        context = dict(context)
+        # YAML 1.1 reads a number such as 4e-3 (no dot) as text.
+        if isinstance(context.get("value"), str):
+            try:
+                context["value"] = float(context["value"])
+            except ValueError:
+                pass
         if "value" in context and not _is_number(context["value"]):
             raise ValueError(f"{where}.context.value must be a finite number")
         if "value" in context and not str(context.get("source") or "").strip():

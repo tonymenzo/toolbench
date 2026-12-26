@@ -219,3 +219,150 @@ def test_linked_toolkit_source_is_recorded(tmp_path, monkeypatch):
     after = ti.served_toolkits(run, HYLO, before)["kit"]
     assert after["changed_during_run"] is True
     assert after["source_before"]["content_sha256"] == edited["content_sha256"]
+
+
+# ------------------------------------------------------------------ the system under test
+
+
+def test_operator_profile_replaces_the_benchmarks(benchmark, tmp_path):  # noqa: F811
+    """One task, successive toolkit versions: the loadout is the operator's input."""
+    pytest.importorskip("hylo")
+    hylo_block(benchmark)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    digests = set()
+    for version in ("1.0.0", "editable-dev"):
+        profile = tmp_path / f"candidate-{version}.yaml"
+        profile.write_text(f"name: candidate\ninclude: [kit]\nversions:\n  kit: {version}\n")
+        run = tmp_path / f"run-{version}"
+        prepared = prepare(benchmark, run)
+        digests.add(prepared["task_sha256"])
+        seen = {}
+        manifest = execute(run, config, timeout=5, builder=scripted(run, seen), profile=profile)
+        applied = manifest["execution"]["benchmark_hylo"]["toolbase"]
+        assert applied["loadout"] == "candidate" and applied["declared_by"] == "operator"
+        assert seen["loadout"] == seen["root_loadout"] == "candidate"
+        assert f"kit: {version}" in (run / ".toolbase/loadouts/candidate.yaml").read_text()
+        assert not (run / ".toolbase/loadouts/kit-profile.yaml").exists()
+    assert len(digests) == 1, "changing the system under test must not change the task"
+
+
+def test_loadout_name_needs_its_profile(benchmark, tmp_path):  # noqa: F811
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    with pytest.raises(ValueError, match="needs the profile"):
+        execute(run, config, timeout=5, builder=lambda *a, **k: None, loadout="x")
+    assert read(run / "external-run.json")["execution"]["status"] == "prepared"
+
+
+@pytest.mark.parametrize("system,source", [("Test role", "benchmark"), ("", "config")])
+def test_a_system_keeps_its_own_prompt_when_the_task_gives_none(benchmark, tmp_path, system, source):  # noqa: F811
+    pytest.importorskip("hylo")
+    (benchmark / "variants/standard/system.md").write_text(system)
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG.replace("role_prompt: ignored", "role_prompt: The system's own prompt"))
+    manifest = execute(run, config, timeout=5, builder=scripted(run))
+    assert manifest["execution"]["role_prompt"]["source"] == source
+    kept = read(run / "hylo-config.json")["root"]["role_prompt"]
+    assert kept == ("Test role" if system else "The system's own prompt")
+    assert ("sha256" in manifest["execution"]["role_prompt"]) == (source == "config")
+
+
+def test_cost_limit_stops_the_trial(benchmark, tmp_path):  # noqa: F811
+    pytest.importorskip("hylo")
+    import time
+    from hylo import AgentSpec, Runtime
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+
+    class Engine:
+        def step(self, prompt):
+            time.sleep(1.0)
+            return "done"
+
+    class Costly(Runtime):
+        def total_cost(self):
+            return 12.5
+
+    def builder(cfg, **kw):
+        rt = Costly(store_dir=Path(cfg.runtime.store_dir), session_id=kw["session_id"],
+                    engine_factory=lambda record, runtime: Engine(), spawn_listener=kw["spawn_listener"])
+        return rt, rt.root(AgentSpec(role_prompt=cfg.root.role_prompt))
+
+    e = execute(run, config, timeout=20, builder=builder, max_cost_usd=10.0)["execution"]
+    assert e["status"] == "failed" and e["stopped_by"] == "cost_limit" and "$12.50 of $10.00" in e["error"]
+    assert e["limits"] == {"timeout_s": 20, "max_cost_usd": 10.0}
+    with pytest.raises(ValueError, match="Cost limit"):
+        execute(prepare(benchmark, tmp_path / "other") and tmp_path / "other", config, max_cost_usd=0)
+
+
+def test_an_abandoned_run_is_closed(benchmark, tmp_path):  # noqa: F811
+    from toolbench.external_hylo import mark_abandoned
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    with pytest.raises(ValueError, match="not running"):
+        mark_abandoned(run)
+    manifest = read(run / "external-run.json")
+    manifest["execution"].update(status="running", engine="hylo", started_at=1.0)
+    (run / "external-run.json").write_text(json.dumps(manifest))
+    (run / ".execution-lock").mkdir()
+    e = mark_abandoned(run, "Stopped by the operator")["execution"]
+    assert e["status"] == "failed" and e["abandoned"] and e["error"] == "Stopped by the operator"
+    assert not (run / ".execution-lock").exists()
+    assert not evaluate(run)["accepted"]
+
+
+def test_served_toolkits_are_recorded_after_a_trial(benchmark, tmp_path, monkeypatch):  # noqa: F811
+    """The wiring from the adapter to the record, pinned and unpinned."""
+    pytest.importorskip("hylo")
+    from toolbench import toolkit_identity as ti
+    source = tmp_path / "kit-src"
+    source.mkdir()
+    (source / "tool.py").write_text("x = 1\n")
+    slots = tmp_path / "slots"
+    (slots / "kit/1.2.3").mkdir(parents=True)
+    (slots / "kit/1.2.3/.tb_meta.json").write_text(json.dumps({"editable": True, "source_path": str(source)}))
+    monkeypatch.setattr(ti, "_slot", lambda name, version: slots / name / version)
+    hylo_block(benchmark)
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+
+    from hylo import AgentSpec, Runtime
+
+    class Engine:
+        def step(self, prompt):
+            (source / "tool.py").write_text("x = 2\n")     # the source moves under the trial
+            (run / "workspace/answer.txt").write_text("42")
+            return "done"
+
+    def builder(cfg, **kw):
+        rt = Runtime(store_dir=Path(cfg.runtime.store_dir), session_id=kw["session_id"],
+                     engine_factory=lambda record, runtime: Engine(), spawn_listener=kw["spawn_listener"])
+        return rt, rt.root(AgentSpec(role_prompt=cfg.root.role_prompt))
+
+    e = execute(run, config, timeout=5, builder=builder)["execution"]
+    assert "toolkits_error" not in e
+    kit = e["toolkits"]["kit"]
+    assert kit["linked"] and kit["changed_during_run"] is True and kit["source_before"]["content_sha256"]
+    assert read(run / "trial.json")["toolbase"]["sources"]["kit"]["version"] == "1.2.3"
+
+
+def test_a_nested_repository_is_part_of_the_content(tmp_path):
+    from toolbench.toolkit_identity import content_digest
+    source = tmp_path / "kit"
+    (source / "vendor").mkdir(parents=True)
+    (source / "vendor/lib.py").write_text("a = 1\n")
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    for repo in (source / "vendor", source):
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=env)
+    before = content_digest(source)[0]
+    (source / "vendor/lib.py").write_text("a = 2\n")
+    assert content_digest(source)[0] != before
