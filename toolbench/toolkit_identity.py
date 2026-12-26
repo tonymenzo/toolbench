@@ -159,6 +159,23 @@ def pinned_versions(run: Path) -> dict:
     return pins
 
 
+def loadout_toolkits(run: Path) -> set[str]:
+    """The toolkits the trial-local Toolbase project's loadouts name."""
+    import yaml
+    names: set[str] = set()
+    for path in sorted((Path(run) / ".toolbase" / "loadouts").glob("*.yaml")):
+        try:
+            data = yaml.safe_load(path.read_text()) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        for key in ("toolkits", "versions"):
+            if isinstance(data.get(key), dict):
+                names.update(str(k) for k in data[key])
+        if isinstance(data.get("include"), list):
+            names.update(str(k) for k in data["include"])
+    return names
+
+
 def served_versions(run: Path, flavor) -> dict:
     """``{toolkit: version}`` as the session's manifest recorded Toolbase serving them."""
     sessions = Path(run) / flavor.native / "sessions"
@@ -169,7 +186,12 @@ def served_versions(run: Path, flavor) -> dict:
             continue
         toolkits = (manifest.get("toolbase") or {}).get("toolkits")
         if isinstance(toolkits, dict):
-            return {str(k): (str(v) if v is not None else None) for k, v in toolkits.items()}
+            # The session's manifest lists every toolkit installed on the
+            # machine. A trial with its own loadout is served that loadout's
+            # toolkits; the others are not part of what ran.
+            named = loadout_toolkits(run)
+            return {str(k): (str(v) if v is not None else None) for k, v in toolkits.items()
+                    if not named or str(k) in named}
     return {}
 
 

@@ -46,7 +46,9 @@ def _driver(run: Path) -> dict:
 def _tail(path: Path, lines: int) -> list[str]:
     if lines <= 0 or not path.is_file():
         return []
-    return path.read_text(errors="replace").splitlines()[-lines:]
+    # A log line can be thousands of characters (a warning that lists every tool).
+    return [line if len(line) <= 400 else line[:400] + f"... [{len(line) - 400} more characters]"
+            for line in path.read_text(errors="replace").splitlines()[-lines:]]
 
 
 def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:

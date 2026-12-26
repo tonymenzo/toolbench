@@ -355,6 +355,20 @@ def test_served_toolkits_are_recorded_after_a_trial(benchmark, tmp_path, monkeyp
     assert read(run / "trial.json")["toolbase"]["sources"]["kit"]["version"] == "1.2.3"
 
 
+def test_only_the_trials_own_toolkits_are_recorded(tmp_path):
+    """A session's manifest lists every toolkit installed on the machine."""
+    from toolbench.toolkit_identity import served_versions
+    run = tmp_path / "run"
+    session = run / "hylo-native/sessions/s1"
+    session.mkdir(parents=True)
+    (session / "manifest.json").write_text(json.dumps(
+        {"toolbase": {"toolkits": {"kit": "editable-dev", "other": "2.0.0", "unrelated": "editable"}}}))
+    assert set(served_versions(run, HYLO)) == {"kit", "other", "unrelated"}     # no loadout of its own
+    (run / ".toolbase/loadouts").mkdir(parents=True)
+    (run / ".toolbase/loadouts/p.yaml").write_text("versions:\n  kit: editable-dev\ntoolkits:\n  kit: {}\n  other: {}\n")
+    assert served_versions(run, HYLO) == {"kit": "editable-dev", "other": "2.0.0"}
+
+
 def test_a_nested_repository_is_part_of_the_content(tmp_path):
     from toolbench.toolkit_identity import content_digest
     source = tmp_path / "kit"
