@@ -171,8 +171,6 @@ def loadout_toolkits(run: Path) -> set[str]:
         for key in ("toolkits", "versions"):
             if isinstance(data.get(key), dict):
                 names.update(str(k) for k in data[key])
-        if isinstance(data.get("include"), list):
-            names.update(str(k) for k in data["include"])
     return names
 
 

@@ -19,9 +19,10 @@ config:
       when StartTrial is given none.
     type: path
     required: false
-# Four bundles, so that a session can give each agent only its part: the one
-# that builds what is under test needs none of them, and should not hold
-# `define` or `judge`.
+# Four bundles, so that a session can give each agent only its part. `run` and
+# `read` show nothing of an eval's expectations or of a trial's judgement;
+# `define` and `judge` do. The agent that builds what is under test should
+# hold neither of those two.
 bundles:
   define: {}
   run: {}
@@ -68,8 +69,8 @@ tools:
     name: CompareTrials
     description: Trials of one eval side by side with what changed between them - toolkit
       version or source revision, review verdicts, expected quantities, tools used, gaps
-      and defects.
-    bundle: read
+      and defects. Shows what the reviews found, so it is not for a builder.
+    bundle: [define, judge]
   - module: tools.evals.judging
     name: ReviewTemplate
     description: The review document for a finished trial, with the eval's review

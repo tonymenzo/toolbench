@@ -45,15 +45,20 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   unchanged `task_sha256`. A variant with no system prompt keeps the configured root
   prompt (`execution.role_prompt`), for a system whose own prompt is under test.
 - **`--max-cost-usd`** on `external hylo`: stops the trial once the session's recorded
-  spend reaches it (`execution.stopped_by: cost_limit`).
+  spend reaches it (`execution.stopped_by: cost_limit`). `execution.cost_limit_enforced`
+  is false when the session's engines reported no spend, so the limit was never in force.
 - **`references`** in `external-run.json`: digests of the files a benchmark names by
   path (`checks`, `ground_truth.dir`, the `hylo:` block's files), which may sit outside
-  its directory. They are part of `task_sha256`, and their drift is refused.
+  its directory. They are part of `task_sha256` when there are any, and their drift is
+  refused.
 - **A Toolbase toolkit** in `toolkit/` (`tb install -e toolkit`): `DefineEval`,
   `CheckEval`, `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials`, `ReadTrial`,
   `CompareTrials`, `ReviewTemplate`, `SubmitReview`, `GradeTrial`, in four bundles
   (`define`, `run`, `read`, `judge`) so that roles can be kept apart by grants, with
-  the skill `running_evals`.
+  the skill `running_evals`. `run` and `read` show neither an eval's expectations nor a
+  judgement of a trial; `CompareTrials` is in `define` and `judge`. An eval is written
+  whole or not at all and is not edited afterwards. A trial's process is identified by
+  its pid and start time before it is signalled.
 - `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
 
 ### Changed

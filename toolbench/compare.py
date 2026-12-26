@@ -102,7 +102,9 @@ def row(run_dir) -> dict:
     started, ended = execution.get("started_at"), execution.get("ended_at")
     return {
         "run": str(run), "run_id": manifest.get("run_id"),
-        # Runs prepared before the digest was stored still have what it is made of.
+        # Runs prepared before the digest was stored still have most of what it is made of.
+        # They lack the digests of files the benchmark names by path, so such a run compares
+        # with a later one only when the benchmark names none.
         "task_sha256": manifest.get("task_sha256") or task_digest(manifest),
         "benchmark": {k: manifest["benchmark"].get(k) for k in ("name", "version")},
         "kind": manifest.get("kind", "benchmark"), "variant": manifest.get("variant"),
@@ -110,6 +112,7 @@ def row(run_dir) -> dict:
                       "wall_clock_s": (ended - started) if started and ended else None,
                       "engine": execution.get("engine"), "invalid_trial": execution.get("invalid_trial")},
         "model": (execution.get("models") or {}).get("root"),
+        "role_prompt": (execution.get("role_prompt") or {}).get("sha256"),
         "toolkits": _toolkits(execution, trial),
         "agents": totals.get("agents"),
         "tool_calls": totals.get("n_tool_calls"), "tool_errors": totals.get("n_tool_errors"),
@@ -179,6 +182,8 @@ def changes(before: dict, after: dict) -> dict:
         "toolkits": _toolkit_changes(before["toolkits"], after["toolkits"]),
         "model": ({"from": before["model"], "to": after["model"]}
                   if before["model"] != after["model"] else None),
+        # Set when the root's prompt came from the configuration and differs between the two.
+        "role_prompt": before.get("role_prompt") != after.get("role_prompt"),
         "verdicts": _verdict_changes(before["review"], after["review"]),
         "quantities": _quantity_changes(before["review"], after["review"]),
         "tools_first_used": sorted(used_after - used_before) if after.get("tool_calls_by_name") is not None
@@ -298,6 +303,9 @@ def render(comparison: dict) -> str:
         if c["model"]:
             said = True
             lines.append(f"    model: {c['model']['from']} -> {c['model']['to']}")
+        if c.get("role_prompt"):
+            said = True
+            lines.append("    the root's system prompt changed")
         for v in c["verdicts"]:
             said = True
             lines.append(f"    {v['axis']}: {v['from']} -> {v['to']}" + (f" ({v['direction']})" if v["direction"] else ""))

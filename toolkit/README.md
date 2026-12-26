@@ -11,8 +11,12 @@ tb install -e /path/to/toolbench/toolkit      # from a checkout
 | --- | --- | --- |
 | `define` | `DefineEval`, `CheckEval` | whoever states the task and what a complete answer contains |
 | `run` | `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials` | whoever runs trials |
-| `read` | `ReadTrial`, `CompareTrials`, `TrialStatus`, `ListTrials` | anyone who needs to see what a trial did |
-| `judge` | `ReviewTemplate`, `SubmitReview`, `GradeTrial`, `CheckEval` | the reviewer |
+| `read` | `ReadTrial`, `TrialStatus`, `ListTrials` | anyone who needs to see what a trial did |
+| `judge` | `ReviewTemplate`, `SubmitReview`, `GradeTrial`, `CheckEval`, `CompareTrials` | the reviewer |
+
+`CompareTrials` is in `define` and `judge`: it shows what the reviews found, including each
+quantity's ratio to its context value, from which the expectations can be worked out. `run`
+and `read` show neither the expectations nor a judgement.
 
 The bundles exist so that roles can be kept apart by what each agent is granted. An agent
 that builds what is under test should hold neither `define` nor `judge`: it would

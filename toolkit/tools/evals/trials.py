@@ -17,9 +17,25 @@ from .common import ToolError, inside, ok, run_dir, run_tool, shown
 
 DRIVER = "driver.json"
 LOG = "driver.log"
+RESULT = "driver-result.json"
 
 
-def _alive(pid: int | None) -> bool:
+def _started(pid: int) -> str | None:
+    """When the process with this pid started, as the system reports it; None if there is none."""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() or None
+
+
+def _alive(driver: dict) -> bool:
+    """Whether the process this trial was started as is still running.
+
+    A pid alone does not say so: once the process is gone the system can give
+    its number to another. The start time recorded at launch must match.
+    """
+    pid = driver.get("pid")
     if not pid:
         return False
     try:
@@ -27,13 +43,18 @@ def _alive(pid: int | None) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
     # A finished child that nobody waited for still answers signal 0.
     try:
         done, _ = os.waitpid(pid, os.WNOHANG)
-        return done == 0
+        if done != 0:
+            return False
     except ChildProcessError:
-        return True
+        pass
+    started = _started(pid)
+    if started is None:
+        return False
+    return driver.get("started") in (None, started)
 
 
 def _driver(run: Path) -> dict:
@@ -57,13 +78,14 @@ def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:
     manifest = read(run / "external-run.json")
     execution = manifest.get("execution") or {}
     driver = _driver(run)
-    alive = _alive(driver.get("pid"))
+    alive = _alive(driver)
     status = execution.get("status")
-    if status in ("prepared", "running") and driver and not alive:
+    launching = driver.get("pid") is None and time.time() - (driver.get("launched_at") or 0) < 60
+    if status == "prepared" and (alive or (driver and launching)):
+        phase = "starting"
+    elif status in ("prepared", "running") and driver and not alive:
         # The process is gone and never closed its record.
         phase = "abandoned"
-    elif status == "prepared" and alive:
-        phase = "starting"
     else:
         phase = status
     started = execution.get("started_at") or driver.get("launched_at")
@@ -76,6 +98,10 @@ def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:
         "elapsed_s": round((ended or time.time()) - started, 1) if started else None,
         "limits": execution.get("limits") or driver.get("limits"),
         "error": execution.get("error"), "stopped_by": execution.get("stopped_by"),
+        "stop_reason": execution.get("stop_reason"),
+        # A lock with no process behind it is left over; StopTrial clears it.
+        "locked": (run / ".execution-lock").exists(),
+        "cost_limit_enforced": execution.get("cost_limit_enforced"),
         "invalid_trial": execution.get("invalid_trial"),
         "cost_usd": execution.get("cost_usd"),
         "records": {name: (run / name).is_file() for name in
@@ -83,6 +109,10 @@ def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:
     }
     if phase in ("running", "starting"):
         out["activity"] = _activity(run)
+    if phase == "abandoned":
+        out["error"] = out["error"] or ("The trial's process ended without closing its record; "
+                                        "the log tail says why. StopTrial closes the record.")
+        log_lines = max(log_lines, 8)
     if log_lines:
         out["log_tail"] = _tail(run / LOG, log_lines)
     return out
@@ -205,17 +235,29 @@ class StartTrial(BaseTool):
         run.parent.mkdir(parents=True, exist_ok=True)
         manifest = prepare(str(eval_dir), str(run))
         command = launch_command(run, config, float(self.timeout_s), toolkits, self.max_cost_usd)
-        with (run / LOG).open("ab") as log:
-            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                       cwd=str(run), start_new_session=True)
-        (run / DRIVER).write_text(json.dumps({
-            "pid": process.pid, "launched_at": time.time(), "command": command,
-            "limits": {"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd}}, indent=2))
+        driver = {"pid": None, "launched_at": time.time(), "command": command,
+                  "limits": {"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd}}
+        # Written before the process exists, so a second StartTrial sees this one from the start.
+        (run / DRIVER).write_text(json.dumps(driver, indent=2))
+        try:
+            # The adapter prints its result (with the grade, when the eval has a rubric) on standard
+            # output; that is kept apart from the log, which TrialStatus can show to anyone.
+            with (run / LOG).open("ab") as log, (run / RESULT).open("ab") as result:
+                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=result, stderr=log,
+                                           cwd=str(run), start_new_session=True)
+        except OSError as exc:
+            # Nothing ran; a prepared run that can never start is only in the way.
+            import shutil
+            shutil.rmtree(run, ignore_errors=True)
+            raise ToolError(f"the trial process could not be started: {exc}") from exc
+        driver.update(pid=process.pid, started=_started(process.pid))
+        (run / DRIVER).write_text(json.dumps(driver, indent=2))
         return ok(run=shown(self.base_directory, run), run_id=manifest["run_id"],
                   eval={"name": manifest["benchmark"]["name"], "version": manifest["benchmark"]["version"],
                         "task_sha256": manifest["task_sha256"]},
                   phase="starting", limits={"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd},
-                  next="Follow it with TrialStatus. It ends as completed, failed or timed_out.")
+                  next="Follow it with TrialStatus. It ends as completed, failed or timed_out; "
+                       "abandoned means its process died, and the log tail says why.")
 
 
 class TrialStatus(BaseTool):
@@ -225,7 +267,8 @@ class TrialStatus(BaseTool):
     closes it). While it runs, the number of agents and tool calls so far and
     the time since the last tool call. Once it has ended, which records exist.
 
-    A trial is finished when phase is completed, failed or timed_out.
+    A trial is finished when phase is completed, failed or timed_out. An
+    abandoned trial is over too: its error and log tail say what happened.
     `wait_s` waits up to that long for it to finish before answering, which
     is the way to wait: one call with a long wait, not many short ones.
     """
@@ -256,6 +299,9 @@ class StopTrial(BaseTool):
     its records; if it does not end within the grace period it is killed and
     its record is closed as failed. A stopped trial can still be read and
     reviewed. It cannot be resumed: start a new one.
+
+    Use it also on an abandoned trial, or on one whose process is gone but
+    which is still locked, to close its record so it can be read and reviewed.
     """
 
     run: str = RuntimeField(description="The trial's run directory.")
@@ -273,23 +319,26 @@ class StopTrial(BaseTool):
         if not (self.reason or "").strip():
             raise ToolError("reason is required")
         current = state(self.base_directory, run)
-        if current["phase"] not in ("running", "starting", "abandoned"):
+        driver = _driver(run)
+        stale_lock = current["locked"] and not current["process_alive"]
+        if current["phase"] not in ("running", "starting", "abandoned") and not stale_lock:
             raise ToolError(f"the trial is not running (phase {current['phase']})")
-        pid = _driver(run).get("pid")
-        if not pid:
+        if not driver:
             raise ToolError("this trial was not started by StartTrial; stop it where it was started")
+        pid = driver.get("pid")
         how = "already gone"
-        if _alive(pid):
+        # Only the process this trial was started as is ever signalled (_alive checks its start time).
+        if _alive(driver):
             how = "interrupted"
             self._signal(pid, signal.SIGINT)
             end = time.monotonic() + max(float(self.grace_s or 0), 0.0)
-            while _alive(pid) and time.monotonic() < end:
+            while _alive(driver) and time.monotonic() < end:
                 time.sleep(0.5)
-            if _alive(pid):
+            if _alive(driver):
                 how = "killed"
                 self._signal(pid, signal.SIGKILL)
                 end = time.monotonic() + 10
-                while _alive(pid) and time.monotonic() < end:
+                while _alive(driver) and time.monotonic() < end:
                     time.sleep(0.2)
         from toolbench.external import read, write
         manifest = read(run / "external-run.json")
@@ -308,13 +357,33 @@ class StopTrial(BaseTool):
         else:
             manifest["execution"]["stop_reason"] = self.reason.strip()
             write(run / "external-run.json", manifest)
+        if not _alive(driver):
+            # The process can die after its last status and before it releases the lock.
+            try:
+                (run / ".execution-lock").rmdir()
+            except OSError:
+                pass
+        if not (run / "trial.json").is_file():
+            try:
+                from toolbench.external_record import write_records
+                write_records(run)
+            except (ValueError, OSError):
+                pass
         return ok(stopped=how, **state(self.base_directory, run))
 
     @staticmethod
     def _signal(pid: int, sig: int) -> None:
-        # The trial was started in its own session, so the group is its own.
+        """Interrupt the trial's process, or kill its whole group (it was started in its own
+        session, so the group holds the trial and what it started, and nothing else)."""
         try:
-            os.killpg(os.getpgid(pid), sig) if sig == signal.SIGKILL else os.kill(pid, sig)
+            if sig == signal.SIGKILL:
+                group = os.getpgid(pid)
+                if group == pid:
+                    os.killpg(group, sig)
+                else:
+                    os.kill(pid, sig)
+            else:
+                os.kill(pid, sig)
         except (ProcessLookupError, PermissionError):
             pass
 

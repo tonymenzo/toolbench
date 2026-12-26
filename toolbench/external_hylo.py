@@ -232,13 +232,12 @@ def benchmark_block(benchmark, flavor: Flavor) -> dict:
 
 
 def _operator_toolbase(profile, loadout) -> dict:
-    """The operator's loadout file as a toolbase spec, named as the file names itself."""
+    """The operator's loadout file as a toolbase spec, named after the file unless a name is given."""
     path = Path(profile).resolve()
     data = yaml.safe_load(path.read_text())
     if not isinstance(data, dict):
         raise ValueError("Toolbase profile must be a mapping")
-    name = loadout or data.get("name") or path.stem
-    return {"loadout": str(name), "profile": str(path)}
+    return {"loadout": str(loadout or path.stem), "profile": str(path)}
 
 
 def mark_abandoned(run_dir, reason="Execution stopped before the adapter finished") -> dict:
@@ -416,7 +415,7 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         # exists (e.g. it announced a step and stopped) gets one reminder.
         deliverable = spec.get("deliverable")
         nudges = []
-        cost_checked = 0.0
+        cost_checked, cost_seen = 0.0, False
         while time.monotonic() < deadline:
             record = runtime.record_for(addr)
             if record.status in {"error", "terminated"}:
@@ -427,6 +426,7 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
                     spent = runtime.total_cost()
                 except Exception:
                     spent = None
+                cost_seen = cost_seen or bool(spent)
                 if spent is not None and spent >= max_cost_usd:
                     error = f"Cost limit reached: ${spent:.2f} of ${max_cost_usd:.2f}"
                     manifest["execution"]["stopped_by"] = "cost_limit"
@@ -447,6 +447,10 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
             status = "timed_out"
         if nudges:
             manifest["execution"]["completion_nudges"] = nudges
+        if max_cost_usd is not None:
+            # A session whose engines report no spend (a subscription, an engine
+            # without prices) never reaches a cost limit; say that it was not in force.
+            manifest["execution"]["cost_limit_enforced"] = cost_seen
 
         # The coordinator must join all children before returning. Do not grade
         # while background workers can still mutate the shared result package.

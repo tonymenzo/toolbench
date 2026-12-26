@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -52,9 +53,10 @@ class DefineEval(BaseTool):
     has.
 
     The eval directory is never copied into a trial; a trial sees the task
-    and the seed files only. Once trials have been run, changing the task or
-    the expectations makes a new eval whose runs do not compare with the old
-    ones: pass `replace` with a new `version` to do that knowingly.
+    and the seed files only. An eval is not edited once written: its trials
+    are tied to its files, and a changed task or changed expectations make a
+    different eval whose trials do not compare with the old ones. Write the
+    changed one in a new directory, with a new version.
 
     Returns the eval as a trial will load it.
     """
@@ -74,8 +76,6 @@ class DefineEval(BaseTool):
                                   "tools_used, order_of_magnitude, workflow.")
     seed_files: Optional[Dict[str, str]] = RuntimeField(
         default=None, description="Files a trial starts with: {path in the trial's workspace: file in the working directory to copy}.")
-    replace: Optional[bool] = RuntimeField(default=False, description="Replace an existing eval in this directory. Needs a version different from the existing one.")
-
     base_directory: str = StateField(description="Working directory")
 
     def _run(self) -> str:
@@ -107,37 +107,44 @@ class DefineEval(BaseTool):
             seeds[rel] = src
 
         if (target / "benchmark.yaml").exists():
-            if not self.replace:
-                raise ToolError(f"{self.eval_dir!r} already holds an eval; pass replace with a new version to change it")
-            existing = yaml.safe_load((target / "benchmark.yaml").read_text()) or {}
-            if str(existing.get("version")) == version:
-                raise ToolError(f"the eval there is already version {version}; a changed eval needs a new version")
-            if existing.get("name") != name:
-                raise ToolError(f"{self.eval_dir!r} holds the eval {existing.get('name')!r}, not {name!r}")
-            shutil.rmtree(target / "variants", ignore_errors=True)
-        elif target.exists() and any(target.iterdir()):
-            raise ToolError(f"{self.eval_dir!r} exists and is not empty")
+            raise ToolError(f"{self.eval_dir!r} already holds an eval, and an eval is not edited once written. "
+                            "Write the changed one in a new directory, with a new version.")
+        if target.exists() and (not target.is_dir() or any(target.iterdir())):
+            raise ToolError(f"{self.eval_dir!r} exists and is not an empty directory")
 
-        variant = target / "variants" / VARIANT
-        variant.mkdir(parents=True, exist_ok=True)
-        document = {"name": name, "version": version, "kind": "eval", "default_variant": VARIANT}
-        if (self.description or "").strip():
-            document["description"] = self.description.strip()
-        document["expectations"] = expectations
-        if review:
-            document["review"] = review
-        (target / "benchmark.yaml").write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100))
-        spec = {"name": VARIANT, "user_prompt_file": "user.md"}
-        (variant / "user.md").write_text(self.task.strip() + "\n")
-        if (self.system_prompt or "").strip():
-            (variant / "system.md").write_text(self.system_prompt.strip() + "\n")
-            spec["system_prompt_file"] = "system.md"
-        if seeds:
-            spec["sandbox"] = {"template_dir": "seed"}
-            for rel, src in seeds.items():
-                (variant / "seed" / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, variant / "seed" / rel)
-        (variant / "variant.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
+        # Built beside its place and moved in whole, so a failure leaves nothing behind.
+        target.parent.mkdir(parents=True, exist_ok=True)
+        building = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+        try:
+            variant = building / "variants" / VARIANT
+            variant.mkdir(parents=True)
+            document = {"name": name, "version": version, "kind": "eval", "default_variant": VARIANT}
+            if (self.description or "").strip():
+                document["description"] = self.description.strip()
+            document["expectations"] = expectations
+            if review:
+                document["review"] = review
+            (building / "benchmark.yaml").write_text(
+                yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=100))
+            spec = {"name": VARIANT, "user_prompt_file": "user.md"}
+            (variant / "user.md").write_text(self.task.strip() + "\n")
+            if (self.system_prompt or "").strip():
+                (variant / "system.md").write_text(self.system_prompt.strip() + "\n")
+                spec["system_prompt_file"] = "system.md"
+            if seeds:
+                spec["sandbox"] = {"template_dir": "seed"}
+                for rel, src in seeds.items():
+                    (variant / "seed" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, variant / "seed" / rel)
+            (variant / "variant.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
+            describe(self.base_directory, building)      # it loads as a trial will load it
+            if target.exists():
+                target.rmdir()
+            building.rename(target)
+        except OSError as exc:
+            raise ToolError(f"the eval could not be written: {exc}") from exc
+        finally:
+            shutil.rmtree(building, ignore_errors=True)
         return ok(**describe(self.base_directory, target))
 
 

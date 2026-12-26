@@ -36,6 +36,8 @@ DRIVER = textwrap.dedent('''
                      engine_factory=lambda record, runtime: Engine(), spawn_listener=kw["spawn_listener"])
         return rt, rt.root(AgentSpec(role_prompt=cfg.root.role_prompt, label="root"))
 
+    if mode == "dies":
+        sys.exit("the configuration could not be read")      # before anything is recorded
     execute(run, config, timeout=timeout, builder=builder, profile=profile)
 ''')
 
@@ -104,10 +106,16 @@ def test_manifest_lists_exactly_the_exported_tools(kit):
         bundles = entry["bundle"] if isinstance(entry["bundle"], list) else [entry["bundle"]]
         assert set(bundles) <= set(manifest["bundles"])
     # The roles stay apart: nothing in `run` or `read` shows expectations or records a judgement.
-    judge_only = {"ReviewTemplate", "SubmitReview", "GradeTrial"}
-    for name in judge_only:
-        assert declared[name]["bundle"] == "judge"
-    assert declared["DefineEval"]["bundle"] == "define"
+    def held(name):
+        b = declared[name]["bundle"]
+        return set(b if isinstance(b, list) else [b])
+    for name in ("ReviewTemplate", "SubmitReview", "GradeTrial"):
+        assert held(name) == {"judge"}
+    assert held("DefineEval") == {"define"}
+    # A comparison shows each quantity's ratio to its context value, which gives the context away.
+    assert held("CompareTrials") == {"define", "judge"}
+    for name in ("StartTrial", "TrialStatus", "StopTrial", "ListTrials", "ReadTrial"):
+        assert held(name) <= {"run", "read"}
 
 
 def test_define_and_check(kit):
@@ -118,9 +126,19 @@ def test_define_and_check(kit):
     assert kit("CheckEval", eval_dir="evals/triangle")["task"].startswith("A right triangle")
     # A second definition does not silently replace the first.
     assert "already holds an eval" in define(kit)["error"]
-    assert "needs a new version" in define(kit, replace=True)["error"]
-    changed = define(kit, replace=True, version="2", task="Another task.", system_prompt="Be brief.")
+    # A changed eval is a new one, in a new place.
+    changed = define(kit, eval_dir="evals/triangle-2", version="2", task="Another task.", system_prompt="Be brief.")
     assert changed["version"] == "2" and changed["system_prompt"].strip() == "Be brief."
+
+
+def test_a_failed_definition_leaves_nothing(kit):
+    """Seed paths that cannot both exist fail after the first files are written."""
+    (kit.base / "f.txt").write_text("x")
+    failed = define(kit, seed_files={"a": "f.txt", "a/b": "f.txt"})
+    assert failed["status"] == "error"
+    assert not (kit.base / "evals/triangle").exists()
+    assert [p.name for p in (kit.base / "evals").iterdir()] == [] if (kit.base / "evals").exists() else True
+    assert define(kit)["status"] == "ok"
 
 
 @pytest.mark.parametrize("over,match", [
@@ -158,7 +176,7 @@ def test_a_trial_from_start_to_comparison(kit):
     profiles = {}
     for label, version in (("dev-1", "0.1.0-dev.1"), ("dev-2", "0.1.0-dev.2")):
         profiles[label] = f"candidate-{label}.yaml"
-        (kit.base / profiles[label]).write_text(f"name: candidate\ninclude: [kit]\nversions:\n  kit: {version}\n")
+        (kit.base / profiles[label]).write_text(f"versions:\n  kit: {version}\ntoolkits:\n  kit: {{}}\n")
     assert "timeout_s" in kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/x",
                              config="trial.yaml", timeout_s=0)["error"]
     assert not (kit.base / "trials").exists()
@@ -231,7 +249,8 @@ def test_one_trial_at_a_time_and_stop(kit):
 
     stopped = kit("StopTrial", run="trials/triangle/a", reason="taking too long", grace_s=3)
     assert stopped["status"] == "ok" and stopped["phase"] == "failed" and stopped["process_alive"] is False
-    assert "taking too long" in (stopped["error"] or "") or stopped["stopped"] == "interrupted"
+    assert stopped["stopped"] in ("interrupted", "killed") and stopped["locked"] is False
+    assert "taking too long" in ((stopped["error"] or "") + (stopped["stop_reason"] or ""))
     assert not (kit.base / "trials/triangle/a/.execution-lock").exists()
     assert "not running" in kit("StopTrial", run="trials/triangle/a", reason="again")["error"]
     # A stopped trial can still be read, and the next one can start.
@@ -256,3 +275,66 @@ def test_paths_stay_inside_the_working_directory(kit, tmp_path):
     assert "not a trial" in kit("TrialStatus", run="evals/triangle")["error"]
     inside_eval = kit("StartTrial", eval_dir="evals/triangle", run="evals/triangle/run", config="trial.yaml", timeout_s=5)
     assert inside_eval["status"] == "error" and "outside benchmark sources" in inside_eval["error"]
+
+
+def _record(kit, run, **execution):
+    path = kit.base / run / "external-run.json"
+    data = json.loads(path.read_text())
+    data["execution"].update(execution)
+    path.write_text(json.dumps(data))
+
+
+def test_stop_never_signals_a_process_that_is_not_the_trial(kit):
+    """Once a trial's process is gone, the system can give its pid to another."""
+    import subprocess, sys
+    define(kit)
+    kit.mode["value"] = "dies"                         # the trial's process ends without closing its record
+    assert kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml", timeout_s=60)["status"] == "ok"
+    time.sleep(1.5)
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        driver = kit.base / "trials/triangle/a/driver.json"
+        data = json.loads(driver.read_text())
+        data["pid"] = other.pid                        # the old start time stays
+        data["started"] = "Thu Jan  1 00:00:00 1970"
+        driver.write_text(json.dumps(data))
+        _record(kit, "trials/triangle/a", status="running")
+        status = kit("TrialStatus", run="trials/triangle/a")
+        assert status["phase"] == "abandoned" and status["process_alive"] is False and status["error"]
+        stopped = kit("StopTrial", run="trials/triangle/a", reason="gone", grace_s=1)
+        assert stopped["stopped"] == "already gone" and stopped["phase"] == "failed"
+        assert other.poll() is None
+    finally:
+        other.kill(); other.wait()
+
+
+def test_a_lock_left_by_a_dead_process_is_cleared(kit):
+    define(kit)
+    kit.mode["value"] = "dies"
+    assert kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml", timeout_s=60)["status"] == "ok"
+    time.sleep(1.5)
+    run = kit.base / "trials/triangle/a"
+    _record(kit, "trials/triangle/a", status="failed", error="killed late")   # final status written, lock not released
+    (run / ".execution-lock").mkdir(exist_ok=True)
+    assert kit("TrialStatus", run="trials/triangle/a")["locked"] is True
+    stopped = kit("StopTrial", run="trials/triangle/a", reason="clear the lock")
+    assert stopped["status"] == "ok" and stopped["locked"] is False and stopped["phase"] == "failed"
+
+
+def test_the_command_line_carries_the_limits(tmp_path):
+    """The fixture replaces the command; this is the one a real trial is started with."""
+    sys.path.insert(0, str(TOOLKIT))
+    try:
+        source = (TOOLKIT / "tools/evals/trials.py").read_text()
+    finally:
+        sys.path.remove(str(TOOLKIT))
+    scope = {}
+    start = source.index("def launch_command")
+    exec("import sys\nfrom pathlib import Path\n" + source[start:source.index("\n\n\n", start)], scope)
+    command = scope["launch_command"](tmp_path / "run", tmp_path / "c.yaml", 120.0, tmp_path / "l.yaml", 2.5)
+    from click.testing import CliRunner
+    from toolbench.cli import cli
+    shown = CliRunner().invoke(cli, command[3:] + ["--help"])
+    assert shown.exit_code == 0, shown.output
+    for option in ("--config", "--timeout", "--toolbase-profile", "--max-cost-usd"):
+        assert option in command and option in shown.output

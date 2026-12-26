@@ -85,6 +85,8 @@ class ReadTrial(BaseTool):
             return ok(**self._summary(run))
         if section == "files":
             workspace = run / "workspace"
+            if workspace.is_symlink() or not workspace.is_dir():
+                raise ToolError("the trial's workspace is not a directory of its own")
             files = [{"path": p.relative_to(workspace).as_posix(), "bytes": p.stat().st_size}
                      for p in sorted(workspace.rglob("*")) if p.is_file() and not p.is_symlink()]
             page, paging = self._page(files)
@@ -140,10 +142,7 @@ class ReadTrial(BaseTool):
                              for a in trial.get("agents") or []]
             out["totals"] = {k: totals.get(k) for k in ("agents", "n_tool_calls", "n_tool_errors",
                                                         "tool_calls_by_name", "tokens", "cost_usd", "billing")}
-        if (run / "external-result.json").is_file():
-            result = read(run / "external-result.json")
-            out["grade"] = ({"score": result["grade"].get("score"), "stages": result["grade"].get("stages"),
-                             "accepted": result.get("accepted")} if result.get("grade") else None)
+        # The rubric grade, where the eval has one, is a judgement: GradeTrial gives it.
         return out
 
 
@@ -159,6 +158,11 @@ class CompareTrials(BaseTool):
     expectations). One trial per version is the ordinary case: this reports
     what was recorded and computes no statistics, so one better trial is one
     better trial and not yet a trend.
+
+    The comparison shows what the reviews found, including each quantity's
+    ratio to its context value, from which the expectations can be worked
+    out. It is for those who may see them, never for an agent that builds
+    what is under test.
 
     Give `runs`, or `under` for every trial in a directory in order of start.
     """

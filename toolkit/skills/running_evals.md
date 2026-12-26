@@ -15,8 +15,9 @@ An eval is not an exam. It has no answer key and no score. One trial per change 
 | --- | --- | --- |
 | State the task and what an answer contains | `DefineEval`, `CheckEval` | the one who owns the question |
 | Run a trial and follow it | `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials` | the one who runs trials |
-| See what a trial did | `ReadTrial`, `CompareTrials` | anyone |
+| See what a trial did | `ReadTrial` | anyone |
 | Judge a trial | `ReviewTemplate`, `SubmitReview`, `GradeTrial` | a reviewer who took no part in it |
+| Compare trials | `CompareTrials` | the owner of the question and the reviewer |
 
 Keep these apart. Whoever builds the thing under test does not write the eval, does not see its expected quantities, and does not review its trials. A builder who sees the expectations builds toward them, and the eval then measures nothing.
 
@@ -30,14 +31,14 @@ Keep the default review questions unless the task needs others. They ask whether
 
 Leave the system prompt empty to test a system with the prompt it already has.
 
-Fix the eval before the first trial. Changing the task or the expectations afterwards makes a different eval, and trials of the two do not compare. If you must change it, give it a new version and start the comparison again.
+Fix the eval before the first trial. An eval is not edited once written. Changing the task or the expectations makes a different eval, and trials of the two do not compare. If you must change it, write the new one in a new directory with a new version and start the comparison again.
 
 ## Running a trial
 
 1. Decide what is under test and write it down as a loadout file that pins each toolkit version. For a toolkit served from a source checkout, commit the state you want to test and serve it from a clean checkout, so that the record names what ran.
 2. Call `StartTrial` with the eval, a new run directory, the agent configuration, the loadout file and a time limit. Name run directories for what is under test, such as `trials/<eval>/dev-3`.
 3. Do other work or wait with one `TrialStatus` call that has a long `wait_s`. Do not poll in short steps.
-4. A trial ends as completed, failed or timed_out. A failed or timed out trial is still a result. Read it.
+4. A trial ends as completed, failed or timed_out. A failed or timed out trial is still a result. Read it. A trial shown as abandoned lost its process before it could close its record. Its log tail says why, and `StopTrial` closes the record.
 
 Run one trial at a time. Stop a trial only when it is plainly stuck or off the task, and say why.
 
@@ -81,7 +82,7 @@ Stop when the blocking and major gaps are closed and a repeat trial confirms it,
 ## Rules
 
 - Never edit a run directory. It is the record.
-- Never show a builder the eval directory, a review template or the expected quantities.
+- Never show a builder the eval directory, a review template, a comparison or the expected quantities.
 - Never review a trial you took part in.
 - Never tune the system to one eval's wording. A change should help the kind of task, not the one prompt. If a change only helps this eval, say so.
 - A trial that could not start because its setup was wrong is not a result about the system. Fix the setup and run again.

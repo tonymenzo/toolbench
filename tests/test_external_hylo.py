@@ -40,7 +40,7 @@ def scripted(run, seen=None):
 
 def hylo_block(b, key="hylo"):
     (b / "runtime.yaml").write_text("runtime:\n  max_depth: 1\n")
-    (b / "profile.yaml").write_text("name: kit-profile\ninclude: [kit]\nversions:\n  kit: 1.2.3\n")
+    (b / "profile.yaml").write_text("versions:\n  kit: 1.2.3\ntoolkits:\n  kit: {}\n")
     (b / "benchmark.yaml").write_text(
         (b / "benchmark.yaml").read_text()
         + f"{key}:\n  runtime: runtime.yaml\n  toolbase:\n    loadout: kit-profile\n    profile: profile.yaml\n")
@@ -232,8 +232,9 @@ def test_operator_profile_replaces_the_benchmarks(benchmark, tmp_path):  # noqa:
     config.write_text(CONFIG)
     digests = set()
     for version in ("1.0.0", "editable-dev"):
-        profile = tmp_path / f"candidate-{version}.yaml"
-        profile.write_text(f"name: candidate\ninclude: [kit]\nversions:\n  kit: {version}\n")
+        profile = tmp_path / version / "candidate.yaml"      # the loadout is named after its file
+        profile.parent.mkdir()
+        profile.write_text(f"versions:\n  kit: {version}\ntoolkits:\n  kit: {{}}\n")
         run = tmp_path / f"run-{version}"
         prepared = prepare(benchmark, run)
         digests.add(prepared["task_sha256"])

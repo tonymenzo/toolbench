@@ -102,8 +102,11 @@ def task_digest(manifest):
     # extends), which is part of the task; dependency roots have no order.
     document={'name':bench['name'],'version':bench['version'],'variant':manifest['variant'],
               'prompts_sha256':manifest['prompts_sha256'],
-              'files':list(bench['files'].values()),'references':manifest.get('references') or {},
+              'files':list(bench['files'].values()),
               'dependencies':sorted(json.dumps(v,sort_keys=True) for v in (manifest.get('dependencies') or {}).values())}
+    # Only when the benchmark names files by path, so a run prepared before
+    # these were recorded keeps its digest if its benchmark names none.
+    if manifest.get('references'):document['references']=manifest['references']
     return hashlib.sha256(json.dumps(document,sort_keys=True).encode()).hexdigest()
 
 
@@ -249,7 +252,7 @@ def _adapter_options(command):
         click.option('--timeout',type=click.FloatRange(min=0,min_open=True),default=3600.,show_default=True),
         click.option('--preflight-only',is_flag=True,help="Provision and run the benchmark's preflight; no model calls, no grading."),
         click.option('--toolbase-profile',type=click.Path(exists=True,dir_okay=False),help="A Toolbase loadout file to serve the root, in place of the benchmark's: the system under test."),
-        click.option('--toolbase-loadout',help='Name for --toolbase-profile (default: the name in the file).'),
+        click.option('--toolbase-loadout',help="Name for --toolbase-profile (default: the file's name)."),
         click.option('--max-cost-usd',type=click.FloatRange(min=0,min_open=True),help="Stop the trial once the session's recorded spend reaches this."),
     ]):command=option(command)
     return command
