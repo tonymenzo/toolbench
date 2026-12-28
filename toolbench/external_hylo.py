@@ -32,7 +32,8 @@ What is under test can also come from the operator rather than the benchmark:
 benchmark's, so one task can be run on successive versions of a toolkit without
 the task changing. A variant with no system prompt leaves the root's role
 prompt to the operator's configuration (recorded with its digest), for a system
-whose own prompt is part of what is tested. ``max_cost_usd`` stops the trial
+whose own prompt is part of what is tested. ``max_cost_usd`` (spend, or for an
+engine a subscription pays for, its tokens at API prices) stops the trial
 once the session's recorded spend reaches it.
 
 After the run the adapter records which source each served toolkit came from
@@ -240,6 +241,34 @@ def _operator_toolbase(profile, loadout) -> dict:
     return {"loadout": str(loadout or path.stem), "profile": str(path)}
 
 
+def _spend(runtime):
+    """What the session has cost so far, for the cost limit, and on what basis.
+
+    An engine a subscription pays for bills nothing, so its spend is always
+    zero and no limit on spend would ever stop it. Such an engine is counted
+    at what its tokens would cost at API prices, where it reports that; the
+    limit then bounds the work done, whoever pays. Returns ``(dollars,
+    "spend" | "api_equivalent")``, or ``(None, None)`` when nothing can be read.
+    """
+    try:
+        agents = [addr for addr, _ in runtime.costs_by_agent()]
+        total, basis = 0.0, "spend"
+        for addr in agents:
+            engine = getattr(getattr(runtime.record_for(addr), "agent", None), "engine", None)
+            billed = float(getattr(engine, "cost", lambda: 0.0)() or 0.0)
+            equivalent = getattr(engine, "api_equivalent_cost", None)
+            priced = float(equivalent() or 0.0) if callable(equivalent) else 0.0
+            if priced > billed:
+                basis = "api_equivalent"
+            total += max(billed, priced)
+        return total, basis
+    except Exception:
+        try:
+            return float(runtime.total_cost()), "spend"
+        except Exception:
+            return None, None
+
+
 def mark_abandoned(run_dir, reason="Execution stopped before the adapter finished") -> dict:
     """Close the record of a run whose adapter process is gone.
 
@@ -422,13 +451,11 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
                 break
             if max_cost_usd is not None and time.monotonic() - cost_checked > 5.0:
                 cost_checked = time.monotonic()
-                try:
-                    spent = runtime.total_cost()
-                except Exception:
-                    spent = None
+                spent, basis = _spend(runtime)
                 cost_seen = cost_seen or bool(spent)
                 if spent is not None and spent >= max_cost_usd:
-                    error = f"Cost limit reached: ${spent:.2f} of ${max_cost_usd:.2f}"
+                    priced = " at API prices" if basis == "api_equivalent" else ""
+                    error = f"Cost limit reached: ${spent:.2f}{priced} of ${max_cost_usd:.2f}"
                     manifest["execution"]["stopped_by"] = "cost_limit"
                     break
             if runtime.wait_for_idle(addr, seq, timeout_s=min(.25, max(.001, deadline - time.monotonic()))):
@@ -448,9 +475,10 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         if nudges:
             manifest["execution"]["completion_nudges"] = nudges
         if max_cost_usd is not None:
-            # A session whose engines report no spend (a subscription, an engine
-            # without prices) never reaches a cost limit; say that it was not in force.
+            # A session whose engines report neither spend nor what their tokens
+            # would cost never reaches a cost limit; say that it was not in force.
             manifest["execution"]["cost_limit_enforced"] = cost_seen
+            manifest["execution"]["cost_limit_basis"] = _spend(runtime)[1]
 
         # The coordinator must join all children before returning. Do not grade
         # while background workers can still mutate the shared result package.

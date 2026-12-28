@@ -45,8 +45,10 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   unchanged `task_sha256`. A variant with no system prompt keeps the configured root
   prompt (`execution.role_prompt`), for a system whose own prompt is under test.
 - **`--max-cost-usd`** on `external hylo`: stops the trial once the session's recorded
-  spend reaches it (`execution.stopped_by: cost_limit`). `execution.cost_limit_enforced`
-  is false when the session's engines reported no spend, so the limit was never in force.
+  spend reaches it (`execution.stopped_by: cost_limit`). An engine a subscription pays for
+  bills nothing, so it is counted at what its tokens would cost at API prices
+  (`execution.cost_limit_basis: api_equivalent`). `execution.cost_limit_enforced` is false
+  when the engines reported neither, so the limit was never in force.
 - **`references`** in `external-run.json`: digests of the files a benchmark names by
   path (`checks`, `ground_truth.dir`, the `hylo:` block's files), which may sit outside
   its directory. They are part of `task_sha256` when there are any, and their drift is
@@ -60,7 +62,9 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   whole or not at all and is not edited afterwards. A trial's process is identified by
   its pid and start time before it is signalled. The toolkit setting
   `trial_workspace_files` names a directory copied into every trial workspace, for what
-  the operator decides, such as agent settings that confine its shell.
+  the operator decides, such as agent settings that confine its shell, and `trial_toolkits`
+  the loadout a trial is served when `StartTrial` is given none. `TrialStatus` lists
+  `source_warnings` for a linked toolkit that was not one committed state.
 - `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
 
 ### Changed

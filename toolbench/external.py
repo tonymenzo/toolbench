@@ -253,7 +253,7 @@ def _adapter_options(command):
         click.option('--preflight-only',is_flag=True,help="Provision and run the benchmark's preflight; no model calls, no grading."),
         click.option('--toolbase-profile',type=click.Path(exists=True,dir_okay=False),help="A Toolbase loadout file to serve the root, in place of the benchmark's: the system under test."),
         click.option('--toolbase-loadout',help="Name for --toolbase-profile (default: the file's name)."),
-        click.option('--max-cost-usd',type=click.FloatRange(min=0,min_open=True),help="Stop the trial once the session's recorded spend reaches this."),
+        click.option('--max-cost-usd',type=click.FloatRange(min=0,min_open=True),help="Stop the trial once the session's spend reaches this. An engine a subscription pays for is counted at what its tokens would cost at API prices."),
     ]):command=option(command)
     return command
 

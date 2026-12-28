@@ -369,3 +369,21 @@ def test_operator_files_reach_every_trial_workspace(kit, tmp_path):
                                           eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
                                           timeout_s=30)._run())
     assert "not a directory" in missing["error"] and not (kit.base / "trials/triangle/b").exists()
+
+
+def test_the_sessions_default_loadout_is_what_a_trial_is_served(kit, tmp_path):
+    import tools
+    default = tmp_path / "operator-loadout.yaml"                 # outside the working directory
+    default.write_text("versions:\n  kit: 2.0.0\ntoolkits:\n  kit: {}\n")
+    define(kit)
+    started = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(default),
+                                          eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml",
+                                          timeout_s=30)._run())
+    assert started["status"] == "ok", started
+    assert kit("TrialStatus", run="trials/triangle/a", wait_s=20)["phase"] == "completed"
+    served = (kit.base / "trials/triangle/a/.toolbase/loadouts/operator-loadout.yaml").read_text()
+    assert "kit: 2.0.0" in served
+    gone = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(tmp_path / "none.yaml"),
+                                       eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
+                                       timeout_s=30)._run())
+    assert "trial_toolkits" in gone["error"]

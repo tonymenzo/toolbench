@@ -19,6 +19,11 @@ config:
       when StartTrial is given none.
     type: path
     required: false
+  - name: trial_toolkits
+    description: Default Toolbase loadout file a trial is served (what is under test),
+      used when StartTrial is given none.
+    type: path
+    required: false
   - name: trial_workspace_files
     description: A directory whose files are copied into every trial's workspace
       before it starts, over the eval's seed files. For what the operator and not

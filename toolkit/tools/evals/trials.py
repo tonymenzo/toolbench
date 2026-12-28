@@ -102,6 +102,7 @@ def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:
         # A lock with no process behind it is left over; StopTrial clears it.
         "locked": (run / ".execution-lock").exists(),
         "cost_limit_enforced": execution.get("cost_limit_enforced"),
+        "cost_limit_basis": execution.get("cost_limit_basis"),
         "invalid_trial": execution.get("invalid_trial"),
         # A trial of source that was not one committed state cannot be named or repeated.
         "source_warnings": _source_warnings(execution.get("toolkits") or {}),
@@ -188,7 +189,10 @@ class StartTrial(BaseTool):
     clean state, so the record names what ran.
 
     `timeout_s` is required: say how long this trial may take. `max_cost_usd`
-    stops it once its recorded spend reaches that amount.
+    stops it once its spend reaches that amount; an agent a subscription pays
+    for is counted at what its tokens would cost at API prices. Where a
+    session has set the trial agent and the toolkits for trials, leave
+    `config` and `toolkits` out.
 
     A trial takes minutes to hours. Follow it with TrialStatus; do not wait
     in a loop of short polls. Only one trial runs at a time under one trials
@@ -205,12 +209,13 @@ class StartTrial(BaseTool):
     timeout_s: float = RuntimeField(description="Wall-clock limit for the trial, in seconds.")
     toolkits: Optional[str] = RuntimeField(
         default=None, description="A Toolbase loadout file pinning the toolkit versions to serve the trial: the system under test. "
-                                  "Without it the trial gets what its config and the eval declare.")
-    max_cost_usd: Optional[float] = RuntimeField(default=None, description="Stop the trial once its recorded spend reaches this many dollars.")
+                                  "Without it the trial gets the session's default for trials if one is set, else what its config and the eval declare.")
+    max_cost_usd: Optional[float] = RuntimeField(default=None, description="Stop the trial once its spend reaches this many dollars (at API prices for an agent a subscription pays for).")
     allow_concurrent: Optional[bool] = RuntimeField(default=False, description="Start even though another trial under the same directory is still running.")
 
     base_directory: str = StateField(description="Working directory")
     trial_config: Optional[str] = StateField(default=None, description="Default agent configuration for trials")
+    trial_toolkits: Optional[str] = StateField(default=None, description="Default loadout file a trial is served")
     trial_workspace_files: Optional[str] = StateField(
         default=None, description="Directory copied into every trial's workspace before it starts")
 
@@ -241,6 +246,11 @@ class StartTrial(BaseTool):
             toolkits = inside(self.base_directory, self.toolkits, what="toolkits")
             if not toolkits.is_file():
                 raise ToolError(f"toolkits {self.toolkits!r} does not exist")
+        elif self.trial_toolkits:
+            # Set by the operator, like trial_config, so it may sit outside the working directory.
+            toolkits = Path(self.trial_toolkits).expanduser()
+            if not toolkits.is_file():
+                raise ToolError(f"the configured trial_toolkits {self.trial_toolkits!r} does not exist")
         if not self.allow_concurrent:
             busy = [shown(self.base_directory, r) for r in trials_under(run.parent)
                     if state(self.base_directory, r)["phase"] in ("running", "starting")]

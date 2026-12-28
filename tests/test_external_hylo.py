@@ -273,32 +273,36 @@ def test_a_system_keeps_its_own_prompt_when_the_task_gives_none(benchmark, tmp_p
     assert ("sha256" in manifest["execution"]["role_prompt"]) == (source == "config")
 
 
-def test_cost_limit_stops_the_trial(benchmark, tmp_path):  # noqa: F811
-    pytest.importorskip("hylo")
+def _costing(tmp_path, **costs):
+    """A builder whose one engine reports these costs (`cost`, `api_equivalent_cost`)."""
     import time
     from hylo import AgentSpec, Runtime
-    run = tmp_path / "run"
-    prepare(benchmark, run)
-    config = tmp_path / "config.yaml"
-    config.write_text(CONFIG)
 
     class Engine:
         def step(self, prompt):
             time.sleep(1.0)
             return "done"
 
-    class Costly(Runtime):
-        def total_cost(self):
-            return 12.5
+    for name, value in costs.items():
+        setattr(Engine, name, lambda self, value=value: value)
 
     def builder(cfg, **kw):
-        rt = Costly(store_dir=Path(cfg.runtime.store_dir), session_id=kw["session_id"],
-                    engine_factory=lambda record, runtime: Engine(), spawn_listener=kw["spawn_listener"])
+        rt = Runtime(store_dir=Path(cfg.runtime.store_dir), session_id=kw["session_id"],
+                     engine_factory=lambda record, runtime: Engine(), spawn_listener=kw["spawn_listener"])
         return rt, rt.root(AgentSpec(role_prompt=cfg.root.role_prompt))
+    return builder
 
-    e = execute(run, config, timeout=20, builder=builder, max_cost_usd=10.0)["execution"]
+
+def test_cost_limit_stops_the_trial(benchmark, tmp_path):  # noqa: F811
+    pytest.importorskip("hylo")
+    run = tmp_path / "run"
+    prepare(benchmark, run)
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    e = execute(run, config, timeout=20, builder=_costing(tmp_path, cost=12.5), max_cost_usd=10.0)["execution"]
     assert e["status"] == "failed" and e["stopped_by"] == "cost_limit" and "$12.50 of $10.00" in e["error"]
     assert e["limits"] == {"timeout_s": 20, "max_cost_usd": 10.0}
+    assert e["cost_limit_enforced"] is True and e["cost_limit_basis"] == "spend"
     with pytest.raises(ValueError, match="Cost limit"):
         execute(prepare(benchmark, tmp_path / "other") and tmp_path / "other", config, max_cost_usd=0)
 
@@ -381,3 +385,21 @@ def test_a_nested_repository_is_part_of_the_content(tmp_path):
     before = content_digest(source)[0]
     (source / "vendor/lib.py").write_text("a = 2\n")
     assert content_digest(source)[0] != before
+
+
+def test_cost_limit_counts_a_subscription_engine_at_api_prices(benchmark, tmp_path):  # noqa: F811
+    """An engine a subscription pays for bills nothing; its tokens' price is what the limit bounds."""
+    pytest.importorskip("hylo")
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    run = tmp_path / "subscription"
+    prepare(benchmark, run)
+    e = execute(run, config, timeout=20, builder=_costing(tmp_path, cost=0.0, api_equivalent_cost=12.5),
+                max_cost_usd=10.0)["execution"]
+    assert e["stopped_by"] == "cost_limit" and "$12.50 at API prices of $10.00" in e["error"]
+    assert e["cost_limit_enforced"] is True and e["cost_limit_basis"] == "api_equivalent"
+    # An engine that reports neither is never stopped, and the record says the limit was not in force.
+    run = tmp_path / "silent"
+    prepare(benchmark, run)
+    e = execute(run, config, timeout=20, builder=_costing(tmp_path), max_cost_usd=10.0)["execution"]
+    assert e["status"] == "completed" and e.get("stopped_by") is None and e["cost_limit_enforced"] is False
