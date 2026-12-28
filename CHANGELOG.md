@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
-## [Unreleased]
+## [0.13.0] — 2026-12-27
 
 Evals: tasks judged by a written review instead of a rubric, run through the external
 pipeline, with the runs of one eval compared across toolkit versions. Hylo trials under
