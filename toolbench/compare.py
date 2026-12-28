@@ -183,7 +183,8 @@ def changes(before: dict, after: dict) -> dict:
         "model": ({"from": before["model"], "to": after["model"]}
                   if before["model"] != after["model"] else None),
         # Set when the root's prompt came from the configuration and differs between the two.
-        "role_prompt": before.get("role_prompt") != after.get("role_prompt"),
+        "role_prompt": bool(before.get("role_prompt") and after.get("role_prompt")
+                            and before["role_prompt"] != after["role_prompt"]),
         "verdicts": _verdict_changes(before["review"], after["review"]),
         "quantities": _quantity_changes(before["review"], after["review"]),
         "tools_first_used": sorted(used_after - used_before) if after.get("tool_calls_by_name") is not None

@@ -1,6 +1,7 @@
 """Define an eval and check one."""
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -113,9 +114,15 @@ class DefineEval(BaseTool):
             raise ToolError(f"{self.eval_dir!r} exists and is not an empty directory")
 
         # Built beside its place and moved in whole, so a failure leaves nothing behind.
+        made = [p for p in [target.parent, *target.parent.parents] if not p.exists()]   # deepest first
         target.parent.mkdir(parents=True, exist_ok=True)
         building = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+        written = False
         try:
+            # A temporary directory is private to its owner; an eval is read by whoever runs trials.
+            umask = os.umask(0)
+            os.umask(umask)
+            building.chmod(0o777 & ~umask)
             variant = building / "variants" / VARIANT
             variant.mkdir(parents=True)
             document = {"name": name, "version": version, "kind": "eval", "default_variant": VARIANT}
@@ -138,13 +145,18 @@ class DefineEval(BaseTool):
                     shutil.copyfile(src, variant / "seed" / rel)
             (variant / "variant.yaml").write_text(yaml.safe_dump(spec, sort_keys=False))
             describe(self.base_directory, building)      # it loads as a trial will load it
-            if target.exists():
-                target.rmdir()
-            building.rename(target)
+            os.replace(building, target)                 # over an empty directory, in one step
+            written = True
         except OSError as exc:
             raise ToolError(f"the eval could not be written: {exc}") from exc
         finally:
             shutil.rmtree(building, ignore_errors=True)
+            if not written:
+                for p in made:                           # the directories this call made, if still empty
+                    try:
+                        p.rmdir()
+                    except OSError:
+                        break
         return ok(**describe(self.base_directory, target))
 
 

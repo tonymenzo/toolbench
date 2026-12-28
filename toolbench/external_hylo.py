@@ -477,8 +477,10 @@ def _execute(run_dir, config_path, *, timeout=3600., builder=None, preflight_onl
         if max_cost_usd is not None:
             # A session whose engines report neither spend nor what their tokens
             # would cost never reaches a cost limit; say that it was not in force.
-            manifest["execution"]["cost_limit_enforced"] = cost_seen
-            manifest["execution"]["cost_limit_basis"] = _spend(runtime)[1]
+            # Read once more: a short trial can end between two readings.
+            spent, basis = _spend(runtime)
+            manifest["execution"]["cost_limit_enforced"] = cost_seen or bool(spent)
+            manifest["execution"]["cost_limit_basis"] = basis
 
         # The coordinator must join all children before returning. Do not grade
         # while background workers can still mutate the shared result package.

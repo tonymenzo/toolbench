@@ -387,3 +387,57 @@ def test_the_sessions_default_loadout_is_what_a_trial_is_served(kit, tmp_path):
                                        eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
                                        timeout_s=30)._run())
     assert "trial_toolkits" in gone["error"]
+
+
+def test_a_live_trial_is_live_whatever_the_asking_environment(kit, monkeypatch):
+    """The start time is read in one fixed locale and zone, and "cannot tell" is not "dead"."""
+    from tools.evals import trials
+    define(kit)
+    kit.mode["value"] = "slow"
+    assert kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml", timeout_s=600)["status"] == "ok"
+    time.sleep(1.0)
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    monkeypatch.setenv("LC_ALL", "fr_FR.UTF-8")
+    time.tzset()
+    assert kit("TrialStatus", run="trials/triangle/a")["process_alive"] is True
+    monkeypatch.setattr(trials, "_started", lambda pid: trials.UNKNOWN)       # ps missing, or timing out
+    assert kit("TrialStatus", run="trials/triangle/a")["phase"] in ("starting", "running")
+    refused = kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml", timeout_s=600)
+    assert "still running" in refused["error"]
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_operator_files_that_cannot_be_placed_leave_no_run(kit, tmp_path):
+    import tools
+    (kit.base / "input.txt").write_text("3 4 5\n")
+    made = kit("DefineEval", eval_dir="evals/seeded", name="seeded", task="Read data/input.txt.",
+               quantities=QUANTITIES, seed_files={"data/input.txt": "input.txt"})
+    assert made["status"] == "ok", made
+
+    def start(files, run):
+        return json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
+                                           eval_dir="evals/seeded", run=run, config="trial.yaml", timeout_s=30)._run())
+
+    clash = tmp_path / "clash"
+    (clash / "data").mkdir(parents=True)
+    (clash / "data" / "input.txt").write_text("9 9 9\n")
+    out = start(clash, "trials/seeded/a")
+    assert "cannot replace a seed file" in out["error"] and not (kit.base / "trials/seeded/a").exists()
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "gone").symlink_to(tmp_path / "nowhere")
+    out = start(broken, "trials/seeded/a")
+    assert "could not be copied" in out["error"] and not (kit.base / "trials/seeded/a").exists()
+    assert start(tmp_path / "missing", "trials/seeded/a")["error"] and not (kit.base / "trials/seeded/a").exists()
+
+
+def test_an_eval_is_readable_as_its_neighbours_and_a_failure_leaves_no_directories(kit):
+    import os
+    define(kit)
+    umask = os.umask(0)
+    os.umask(umask)
+    assert (kit.base / "evals/triangle").stat().st_mode & 0o777 == 0o777 & ~umask
+    (kit.base / "f.txt").write_text("x")
+    out = define(kit, eval_dir="deep/a/b", seed_files={"a": "f.txt", "a/b": "f.txt"})   # fails while writing
+    assert out["status"] == "error" and not (kit.base / "deep").exists()

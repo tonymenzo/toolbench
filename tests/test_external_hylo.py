@@ -403,3 +403,9 @@ def test_cost_limit_counts_a_subscription_engine_at_api_prices(benchmark, tmp_pa
     prepare(benchmark, run)
     e = execute(run, config, timeout=20, builder=_costing(tmp_path), max_cost_usd=10.0)["execution"]
     assert e["status"] == "completed" and e.get("stopped_by") is None and e["cost_limit_enforced"] is False
+    # A trial too short for a reading during the run is still read once at its end.
+    run = tmp_path / "short"
+    prepare(benchmark, run)
+    e = execute(run, config, timeout=20, builder=_costing(tmp_path, cost=0.0, api_equivalent_cost=2.0),
+                max_cost_usd=10.0)["execution"]
+    assert e["status"] == "completed" and e["cost_limit_enforced"] is True and e["cost_limit_basis"] == "api_equivalent"

@@ -42,10 +42,14 @@ to preserve execution provenance; every evaluation is retained separately.
 
 ## Hylo adapter
 
-Install Hylo in the same environment. It is distributed from its
-[releases](https://github.com/tonymenzo/hylo/releases), not from PyPI, so install its wheel
-first (`pip install 'hylo[claude_agent] @ https://github.com/tonymenzo/hylo/releases/download/v0.4.18/hylo-0.4.18-py3-none-any.whl'`);
-the extra `toolbench[hylo]` then only states the version the adapter needs.
+Install Hylo 0.4.18 or later in the same environment. It is distributed from its
+[releases](https://github.com/tonymenzo/hylo/releases), not from PyPI:
+
+```sh
+pip install 'hylo[claude_agent] @ https://github.com/tonymenzo/hylo/releases/download/v0.4.18/hylo-0.4.18-py3-none-any.whl'
+```
+
+Toolbench has no extra for it, because an extra would look the name up on PyPI.
 The adapter uses the existing `hylo.config`, `hylo.runner.build_runtime`
 and `Runtime` APIs; no Hylo patch is required. Start from
 `examples/external/hylo.yaml`, select a model and configure a Toolbase project:

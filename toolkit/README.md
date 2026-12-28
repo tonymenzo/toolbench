@@ -9,7 +9,7 @@ tb install -e /path/to/toolbench/toolkit      # from a checkout
 
 | Bundle | Tools | For |
 | --- | --- | --- |
-| `define` | `DefineEval`, `CheckEval` | whoever states the task and what a complete answer contains |
+| `define` | `DefineEval`, `CheckEval`, `CompareTrials` | whoever states the task and what a complete answer contains |
 | `run` | `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials` | whoever runs trials |
 | `read` | `ReadTrial`, `TrialStatus`, `ListTrials` | anyone who needs to see what a trial did |
 | `judge` | `ReviewTemplate`, `SubmitReview`, `GradeTrial`, `CheckEval`, `CompareTrials` | the reviewer |

@@ -20,12 +20,23 @@ LOG = "driver.log"
 RESULT = "driver-result.json"
 
 
+UNKNOWN = "?"
+
+
 def _started(pid: int) -> str | None:
-    """When the process with this pid started, as the system reports it; None if there is none."""
+    """When the process with this pid started, as the system reports it: None
+    if there is no such process, UNKNOWN if the system could not be asked.
+
+    Asked in one fixed locale and time zone, so the answer for one process is
+    the same whatever environment the asking process runs in.
+    """
     try:
-        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                           env={**os.environ, "LC_ALL": "C", "LANG": "C", "TZ": "UTC"})
     except (OSError, subprocess.SubprocessError):
-        return None
+        return UNKNOWN
+    if r.returncode not in (0, 1):
+        return UNKNOWN
     return r.stdout.strip() or None
 
 
@@ -54,7 +65,9 @@ def _alive(driver: dict) -> bool:
     started = _started(pid)
     if started is None:
         return False
-    return driver.get("started") in (None, started)
+    # Where the start time cannot be read, a process with this pid exists and
+    # is taken for the trial: calling a live trial dead lets a second one start.
+    return started == UNKNOWN or driver.get("started") in (None, started)
 
 
 def _driver(run: Path) -> dict:
@@ -237,7 +250,9 @@ class StartTrial(BaseTool):
         config_name = self.config or self.trial_config
         if not config_name:
             raise ToolError("config is required: no default trial_config is set")
-        config = Path(config_name) if Path(config_name).is_absolute() and not self.config \
+        # The operator's default may sit outside the working directory; one an agent names may not.
+        operator_config = Path(config_name).expanduser()
+        config = operator_config.resolve() if operator_config.is_absolute() and not self.config \
             else inside(self.base_directory, config_name, what="config")
         if not config.is_file():
             raise ToolError(f"config {config_name!r} does not exist")
@@ -248,7 +263,7 @@ class StartTrial(BaseTool):
                 raise ToolError(f"toolkits {self.toolkits!r} does not exist")
         elif self.trial_toolkits:
             # Set by the operator, like trial_config, so it may sit outside the working directory.
-            toolkits = Path(self.trial_toolkits).expanduser()
+            toolkits = Path(self.trial_toolkits).expanduser().resolve()
             if not toolkits.is_file():
                 raise ToolError(f"the configured trial_toolkits {self.trial_toolkits!r} does not exist")
         if not self.allow_concurrent:
@@ -258,18 +273,31 @@ class StartTrial(BaseTool):
                 raise ToolError(f"a trial is still running under {shown(self.base_directory, run.parent)}: {busy}. "
                                 "Wait for it, stop it, or pass allow_concurrent.")
 
-        run.parent.mkdir(parents=True, exist_ok=True)
-        manifest = prepare(str(eval_dir), str(run))
-        operator_files = []
+        import shutil
+        source, operator_files = None, []
         if self.trial_workspace_files:
             # Set by the operator, like trial_config, so it may sit outside the working directory.
-            import shutil
             source = Path(self.trial_workspace_files).expanduser()
             if not source.is_dir():
-                shutil.rmtree(run, ignore_errors=True)
                 raise ToolError(f"trial_workspace_files {str(source)!r} is not a directory")
-            shutil.copytree(source, run / "workspace", dirs_exist_ok=True)
-            operator_files = sorted(str(f.relative_to(source)) for f in source.rglob("*") if f.is_file())
+            operator_files = sorted(str(Path(d, f).relative_to(source))
+                                    for d, _, files in os.walk(source, followlinks=True) for f in files)
+        run.parent.mkdir(parents=True, exist_ok=True)
+        manifest = prepare(str(eval_dir), str(run))
+        if source is not None:
+            # The eval's seed files are part of the task and are verified before the trial runs,
+            # so an operator file may be added beside them and never put in place of one.
+            taken = [f for f in operator_files if (run / "workspace" / f).exists()]
+            try:
+                if taken:
+                    raise ToolError(f"trial_workspace_files holds {taken[0]!r}, which the eval already seeds; "
+                                    "an operator file cannot replace a seed file")
+                shutil.copytree(source, run / "workspace", dirs_exist_ok=True)
+            except (OSError, shutil.Error, ToolError) as exc:
+                shutil.rmtree(run, ignore_errors=True)
+                if isinstance(exc, ToolError):
+                    raise
+                raise ToolError(f"trial_workspace_files could not be copied: {exc}") from exc
         command = launch_command(run, config, float(self.timeout_s), toolkits, self.max_cost_usd)
         driver = {"pid": None, "launched_at": time.time(), "command": command,
                   "limits": {"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd},
@@ -284,10 +312,10 @@ class StartTrial(BaseTool):
                                            cwd=str(run), start_new_session=True)
         except OSError as exc:
             # Nothing ran; a prepared run that can never start is only in the way.
-            import shutil
             shutil.rmtree(run, ignore_errors=True)
             raise ToolError(f"the trial process could not be started: {exc}") from exc
-        driver.update(pid=process.pid, started=_started(process.pid))
+        started = _started(process.pid)
+        driver.update(pid=process.pid, started=None if started == UNKNOWN else started)
         (run / DRIVER).write_text(json.dumps(driver, indent=2))
         return ok(run=shown(self.base_directory, run), run_id=manifest["run_id"],
                   eval={"name": manifest["benchmark"]["name"], "version": manifest["benchmark"]["version"],
@@ -391,7 +419,8 @@ class StopTrial(BaseTool):
                 (run / ".execution-lock").rmdir()
             except OSError:
                 pass
-        else:
+        elif status != "completed":
+            # A trial that completed and left only its lock behind was not stopped by anyone.
             manifest["execution"]["stop_reason"] = self.reason.strip()
             write(run / "external-run.json", manifest)
         if not _alive(driver):

@@ -31,8 +31,8 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   Runs whose task differs are refused unless `--allow-drift`.
 - **`task_sha256`** in `external-run.json`: one digest of the benchmark's files,
   dependencies, variant and prompts, independent of their location on disk.
-- **Hylo trials** (`toolbench external hylo`; install Hylo from its releases, the extra
-  `toolbench[hylo]` states the version needed): the adapter on
+- **Hylo trials** (`toolbench external hylo`; Hylo 0.4.18 or later, installed from its
+  releases, with no extra for it since it is not on PyPI): the adapter on
   the `hylo` package, with `hylo-native/`, `hylo-config.json`, `.hylo/tool-output/`,
   the benchmark block `hylo:` and the trial schema `hylo-trial-1.0`.
 - **Toolkit sources in the trial record**: for every toolkit a Hylo session was
@@ -50,6 +50,8 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   bills nothing, so it is counted at what its tokens would cost at API prices
   (`execution.cost_limit_basis: api_equivalent`). `execution.cost_limit_enforced` is false
   when the engines reported neither, so the limit was never in force.
+- Old runs of a benchmark that names a `checks:` module do not compare with new runs of it:
+  the module now enters the task digest.
 - **`references`** in `external-run.json`: digests of the files a benchmark names by
   path (`checks`, `ground_truth.dir`, the `hylo:` block's files), which may sit outside
   its directory. They are part of `task_sha256` when there are any, and their drift is
@@ -63,7 +65,8 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   whole or not at all and is not edited afterwards. A trial's process is identified by
   its pid and start time before it is signalled. The toolkit setting
   `trial_workspace_files` names a directory copied into every trial workspace, for what
-  the operator decides, such as agent settings that confine its shell, and `trial_toolkits`
+  the operator decides, such as agent settings that confine its shell (beside the seed files, never in place of
+  one), and `trial_toolkits`
   the loadout a trial is served when `StartTrial` is given none. `TrialStatus` lists
   `source_warnings` for a linked toolkit that was not one committed state.
 - `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.

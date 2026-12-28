@@ -26,7 +26,7 @@ config:
     required: false
   - name: trial_workspace_files
     description: A directory whose files are copied into every trial's workspace
-      before it starts, over the eval's seed files. For what the operator and not
+      before it starts, beside the eval's seed files (it may not replace one). For what the operator and not
       the eval decides, such as the agent's own settings that confine its shell.
     type: path
     required: false

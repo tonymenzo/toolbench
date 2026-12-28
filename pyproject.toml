@@ -43,8 +43,9 @@ toolbase = ["toolbase>=0.12"]    # >=0.12: profiles became loadouts (loadout= kw
 # Serve any MCP server (stdio or HTTP) as a loadout source via
 # orchestral's MCPClient. Optional — python:/toolbase: sources work without it.
 mcp = ["mcp>=1.0"]
-# Hylo trials (`toolbench external hylo`).
-hylo = ["hylo>=0.4.18"]
+# Hylo trials (`toolbench external hylo`) need Hylo 0.4.18 or later, which is
+# installed from its releases (github.com/tonymenzo/hylo), not from PyPI, so
+# no extra names it: an extra would resolve the name on PyPI.
 # The same adapter on Hylo's package before its 0.3.0 (`toolbench external conjure`).
 # >=0.2.14: the session journals call ids, token usage with the cache and API or
 # subscription access.
