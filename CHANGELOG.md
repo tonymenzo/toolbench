@@ -31,7 +31,8 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   Runs whose task differs are refused unless `--allow-drift`.
 - **`task_sha256`** in `external-run.json`: one digest of the benchmark's files,
   dependencies, variant and prompts, independent of their location on disk.
-- **Hylo trials** (`toolbench external hylo`, extra `toolbench[hylo]`): the adapter on
+- **Hylo trials** (`toolbench external hylo`; install Hylo from its releases, the extra
+  `toolbench[hylo]` states the version needed): the adapter on
   the `hylo` package, with `hylo-native/`, `hylo-config.json`, `.hylo/tool-output/`,
   the benchmark block `hylo:` and the trial schema `hylo-trial-1.0`.
 - **Toolkit sources in the trial record**: for every toolkit a Hylo session was

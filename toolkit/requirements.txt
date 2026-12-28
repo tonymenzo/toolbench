@@ -1,2 +1,4 @@
 orchestral-ai>=1.11
+# Hylo runs the trials. It is distributed from its releases, not from PyPI.
+hylo[claude_agent] @ https://github.com/tonymenzo/hylo/releases/download/v0.4.18/hylo-0.4.18-py3-none-any.whl
 toolbench[hylo,toolbase]>=0.13
