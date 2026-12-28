@@ -35,7 +35,7 @@ Fix the eval before the first trial. An eval is not edited once written. Changin
 
 ## Running a trial
 
-1. Decide what is under test and write it down as a loadout file that pins each toolkit version. For a toolkit served from a source checkout, commit the state you want to test and serve it from a clean checkout, so that the record names what ran.
+1. Decide what is under test and write it down as a loadout file that pins each toolkit version. For a toolkit served from a source checkout, commit the state you want to test first and leave the source alone until the trial has ended, so that the record names what ran. `TrialStatus` lists a `source_warnings` entry for a toolkit that had uncommitted changes or changed while the trial ran, and such a trial is run again.
 2. Call `StartTrial` with the eval, a new run directory, the agent configuration, the loadout file and a time limit. Name run directories for what is under test, such as `trials/<eval>/dev-3`.
 3. Do other work or wait with one `TrialStatus` call that has a long `wait_s`. Do not poll in short steps.
 4. A trial ends as completed, failed or timed_out. A failed or timed out trial is still a result. Read it. A trial shown as abandoned lost its process before it could close its record. Its log tail says why, and `StopTrial` closes the record.

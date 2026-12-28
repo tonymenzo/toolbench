@@ -103,6 +103,8 @@ def state(base_directory: str, run: Path, log_lines: int = 0) -> dict:
         "locked": (run / ".execution-lock").exists(),
         "cost_limit_enforced": execution.get("cost_limit_enforced"),
         "invalid_trial": execution.get("invalid_trial"),
+        # A trial of source that was not one committed state cannot be named or repeated.
+        "source_warnings": _source_warnings(execution.get("toolkits") or {}),
         "cost_usd": execution.get("cost_usd"),
         "records": {name: (run / name).is_file() for name in
                     ("trial.json", "transcript.jsonl.gz", "external-result.json", "external-review.json")},
@@ -139,6 +141,18 @@ def _activity(run: Path) -> dict:
                 continue
     return {"agents": agents, "tool_calls": calls,
             "seconds_since_last_tool_call": round(time.time() - last, 1) if last else None}
+
+
+def _source_warnings(toolkits: dict) -> list[str]:
+    out = []
+    for name, identity in sorted(toolkits.items()):
+        if not isinstance(identity, dict) or not identity.get("linked"):
+            continue
+        if identity.get("changed_during_run"):
+            out.append(f"{name}: its source changed while the trial ran")
+        elif (identity.get("source") or {}).get("dirty"):
+            out.append(f"{name}: its source had uncommitted changes")
+    return out
 
 
 def launch_command(run: Path, config: Path, timeout_s: float, toolkits: Path | None,

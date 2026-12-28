@@ -338,3 +338,15 @@ def test_the_command_line_carries_the_limits(tmp_path):
     assert shown.exit_code == 0, shown.output
     for option in ("--config", "--timeout", "--toolbase-profile", "--max-cost-usd"):
         assert option in command and option in shown.output
+
+
+def test_source_warnings_name_uncommitted_and_changed_source(kit):
+    define(kit)
+    assert kit("StartTrial", eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml", timeout_s=30)["status"] == "ok"
+    assert kit("TrialStatus", run="trials/triangle/a", wait_s=20)["source_warnings"] == []
+    _record(kit, "trials/triangle/a", toolkits={
+        "a": {"linked": True, "source": {"dirty": True}, "changed_during_run": False},
+        "b": {"linked": True, "source": {"dirty": False}, "changed_during_run": True},
+        "c": {"linked": False, "version": "1.0.0"}})
+    warnings = kit("TrialStatus", run="trials/triangle/a")["source_warnings"]
+    assert len(warnings) == 2 and "uncommitted" in warnings[0] and "changed while" in warnings[1]
