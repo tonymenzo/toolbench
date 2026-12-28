@@ -58,7 +58,9 @@ Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
   the skill `running_evals`. `run` and `read` show neither an eval's expectations nor a
   judgement of a trial; `CompareTrials` is in `define` and `judge`. An eval is written
   whole or not at all and is not edited afterwards. A trial's process is identified by
-  its pid and start time before it is signalled.
+  its pid and start time before it is signalled. The toolkit setting
+  `trial_workspace_files` names a directory copied into every trial workspace, for what
+  the operator decides, such as agent settings that confine its shell.
 - `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
 
 ### Changed

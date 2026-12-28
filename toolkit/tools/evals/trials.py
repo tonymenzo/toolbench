@@ -211,6 +211,8 @@ class StartTrial(BaseTool):
 
     base_directory: str = StateField(description="Working directory")
     trial_config: Optional[str] = StateField(default=None, description="Default agent configuration for trials")
+    trial_workspace_files: Optional[str] = StateField(
+        default=None, description="Directory copied into every trial's workspace before it starts")
 
     def _run(self) -> str:
         return run_tool(self._start)
@@ -248,9 +250,20 @@ class StartTrial(BaseTool):
 
         run.parent.mkdir(parents=True, exist_ok=True)
         manifest = prepare(str(eval_dir), str(run))
+        operator_files = []
+        if self.trial_workspace_files:
+            # Set by the operator, like trial_config, so it may sit outside the working directory.
+            import shutil
+            source = Path(self.trial_workspace_files).expanduser()
+            if not source.is_dir():
+                shutil.rmtree(run, ignore_errors=True)
+                raise ToolError(f"trial_workspace_files {str(source)!r} is not a directory")
+            shutil.copytree(source, run / "workspace", dirs_exist_ok=True)
+            operator_files = sorted(str(f.relative_to(source)) for f in source.rglob("*") if f.is_file())
         command = launch_command(run, config, float(self.timeout_s), toolkits, self.max_cost_usd)
         driver = {"pid": None, "launched_at": time.time(), "command": command,
-                  "limits": {"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd}}
+                  "limits": {"timeout_s": float(self.timeout_s), "max_cost_usd": self.max_cost_usd},
+                  "operator_workspace_files": operator_files}
         # Written before the process exists, so a second StartTrial sees this one from the start.
         (run / DRIVER).write_text(json.dumps(driver, indent=2))
         try:

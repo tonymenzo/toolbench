@@ -19,6 +19,12 @@ config:
       when StartTrial is given none.
     type: path
     required: false
+  - name: trial_workspace_files
+    description: A directory whose files are copied into every trial's workspace
+      before it starts, over the eval's seed files. For what the operator and not
+      the eval decides, such as the agent's own settings that confine its shell.
+    type: path
+    required: false
 # Four bundles, so that a session can give each agent only its part. `run` and
 # `read` show nothing of an eval's expectations or of a trial's judgement;
 # `define` and `judge` do. The agent that builds what is under test should

@@ -350,3 +350,22 @@ def test_source_warnings_name_uncommitted_and_changed_source(kit):
         "c": {"linked": False, "version": "1.0.0"}})
     warnings = kit("TrialStatus", run="trials/triangle/a")["source_warnings"]
     assert len(warnings) == 2 and "uncommitted" in warnings[0] and "changed while" in warnings[1]
+
+
+def test_operator_files_reach_every_trial_workspace(kit, tmp_path):
+    import tools
+    files = tmp_path / "operator"
+    (files / ".agent").mkdir(parents=True)
+    (files / ".agent/settings.json").write_text("{}")
+    define(kit)
+    out = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
+                                      eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml",
+                                      timeout_s=30)._run())
+    assert out["status"] == "ok", out
+    assert (kit.base / "trials/triangle/a/workspace/.agent/settings.json").is_file()
+    done = kit("TrialStatus", run="trials/triangle/a", wait_s=20)
+    assert done["phase"] == "completed", done
+    missing = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(tmp_path / "none"),
+                                          eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
+                                          timeout_s=30)._run())
+    assert "not a directory" in missing["error"] and not (kit.base / "trials/triangle/b").exists()
