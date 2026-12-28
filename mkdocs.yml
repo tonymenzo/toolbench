@@ -82,6 +82,8 @@ nav:
       - Loadouts & tools: guides/loadouts.md
       - Variants: guides/variants.md
       - Integrating toolbase: guides/toolbase.md
+      - Evals: guides/evals.md
+      - External workflows & Hylo: external-runs.md
   - Authoring:
       - Overview: authoring/overview.md
       - Define a benchmark: authoring/define-a-benchmark.md

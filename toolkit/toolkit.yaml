@@ -1,0 +1,99 @@
+name: toolbench
+version: 0.1.0
+description: Define an eval, run trials of it, read what each trial did, review it and compare trials, with Toolbench.
+author: Tony Menzo
+license: MIT
+homepage: https://github.com/tonymenzo/toolbench
+category: utils
+keywords: [evaluation, evals, benchmarks, agents]
+python_version: '>=3.12,<3.14'
+config:
+  - name: base_directory
+    description: Working directory. Evals, trials and every path a tool takes are
+      resolved inside it. Defaults to the directory the harness launched `tb serve` from.
+    type: path
+    required: true
+    default: ${CWD}
+  - name: trial_config
+    description: Default agent configuration file for trials (a Hylo config), used
+      when StartTrial is given none.
+    type: path
+    required: false
+  - name: trial_toolkits
+    description: Default Toolbase loadout file a trial is served (what is under test),
+      used when StartTrial is given none.
+    type: path
+    required: false
+  - name: trial_workspace_files
+    description: A directory whose files are copied into every trial's workspace
+      before it starts, beside the eval's seed files (it may not replace one). For what the operator and not
+      the eval decides, such as the agent's own settings that confine its shell.
+    type: path
+    required: false
+# Four bundles, so that a session can give each agent only its part. `run` and
+# `read` show nothing of an eval's expectations or of a trial's judgement;
+# `define` and `judge` do. The agent that builds what is under test should
+# hold neither of those two.
+bundles:
+  define: {}
+  run: {}
+  read: {}
+  judge: {}
+tools:
+  - module: tools.evals.define
+    name: DefineEval
+    description: Write an eval - a task, the quantities a complete answer contains (each
+      with an optional sourced context value) and the questions a reviewer answers. No
+      answer key and no rubric are needed.
+    bundle: define
+  - module: tools.evals.define
+    name: CheckEval
+    description: Load an eval as a trial loads it and report its task, expected
+      quantities, review questions and seed files.
+    bundle: [define, judge]
+  - module: tools.evals.trials
+    name: StartTrial
+    description: Start one trial of an eval with a given agent configuration and pinned
+      toolkit versions, under a required time limit and an optional cost limit. Returns
+      at once.
+    bundle: run
+  - module: tools.evals.trials
+    name: TrialStatus
+    description: Where a trial stands, with agents and tool calls so far while it runs;
+      can wait for it to finish.
+    bundle: [run, read]
+  - module: tools.evals.trials
+    name: StopTrial
+    description: Stop a running trial and close its record, keeping what it did.
+    bundle: run
+  - module: tools.evals.trials
+    name: ListTrials
+    description: The trials under a directory in order of start, with phase, time, cost
+      and whether each is reviewed.
+    bundle: [run, read]
+  - module: tools.evals.reading
+    name: ReadTrial
+    description: Read a trial from its records - summary, tool calls with arguments and
+      results, one call in full, the conversation, the workspace files.
+    bundle: read
+  - module: tools.evals.reading
+    name: CompareTrials
+    description: Trials of one eval side by side with what changed between them - toolkit
+      version or source revision, review verdicts, expected quantities, tools used, gaps
+      and defects. Shows what the reviews found, so it is not for a builder.
+    bundle: [define, judge]
+  - module: tools.evals.judging
+    name: ReviewTemplate
+    description: The review document for a finished trial, with the eval's review
+      questions, expected quantities and context values. For the reviewer only.
+    bundle: judge
+  - module: tools.evals.judging
+    name: SubmitReview
+    description: Record a written review of a finished trial - a verdict and justification
+      per review question, the value found for each expected quantity, gaps and defects.
+      Checked against the eval; every review is kept.
+    bundle: judge
+  - module: tools.evals.judging
+    name: GradeTrial
+    description: Grade a finished trial with the eval's rubric when it has one.
+    bundle: judge

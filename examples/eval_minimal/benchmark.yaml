@@ -1,0 +1,20 @@
+# A minimal eval: a task judged by a written review, with no rubric.
+#   toolbench external prepare examples/eval_minimal /tmp/eval-run
+#   ...do the task in /tmp/eval-run/workspace...
+#   toolbench external evaluate /tmp/eval-run --execution-status completed
+#   toolbench external review /tmp/eval-run --template
+name: eval-minimal
+version: "1"
+description: Area and perimeter of a right triangle, reviewed rather than graded.
+kind: eval
+default_variant: standard
+
+expectations:
+  quantities:
+    - id: area
+      description: Area of the triangle with legs 3 and 4
+      context:
+        value: 6
+        source: "one half of the product of the legs"
+    - id: perimeter
+      description: Perimeter of the same triangle

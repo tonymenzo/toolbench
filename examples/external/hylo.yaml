@@ -9,9 +9,9 @@ root:
   model: REPLACE_WITH_MODEL_ID
   role_prompt: supplied by the benchmark variant
   tools: [filesystem]
-  toolbase_loadout: heptapod-process-entry
+  toolbase_loadout: my-loadout
 toolbase:
   project_root: /REPLACE/WITH/TOOLBASE/PROJECT
-  loadout: heptapod-process-entry
+  loadout: my-loadout
   authority: loadout
   call_timeout_s: 600

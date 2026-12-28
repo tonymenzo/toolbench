@@ -6,7 +6,79 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
-## [Unreleased]
+## [0.13.0] — 2026-12-27
+
+Evals: tasks judged by a written review instead of a rubric, run through the external
+pipeline, with the runs of one eval compared across toolkit versions. Hylo trials under
+Hylo's own name. Nothing changes for ordinary runs or for existing benchmarks.
+
+### Added
+
+- **Evals** (`kind: eval` in `benchmark.yaml`): the rubric becomes optional, and
+  `expectations.quantities` (each with an optional sourced `context` value) and
+  `review.axes` say what a complete answer contains and what a reviewer answers.
+  Expectations stay in the benchmark directory and never reach a trial's workspace.
+  `toolbench external evaluate` on an eval without a rubric records the execution status
+  and artifacts with `grade: null`, `accepted: null`; `toolbench run` refuses it with
+  where to run it instead.
+- **`toolbench external review`**: a written review of a finished run. `--template`
+  prints the document for the run with the eval's axes and quantities and the run's
+  facts; `--file` validates it against the eval (every fault reported at once) and
+  stores it in `reviews/<id>.json` and `external-review.json`. Each expected quantity
+  gets its ratio to the context value; no score is derived.
+- **`toolbench external compare`**: runs of one task side by side (execution, model,
+  tool calls, cost, toolkits, grade, review) and the changes between consecutive runs.
+  Runs whose task differs are refused unless `--allow-drift`.
+- **`task_sha256`** in `external-run.json`: one digest of the benchmark's files,
+  dependencies, variant and prompts, independent of their location on disk.
+- **Hylo trials** (`toolbench external hylo`; Hylo 0.4.18 or later, installed from its
+  releases, with no extra for it since it is not on PyPI): the adapter on
+  the `hylo` package, with `hylo-native/`, `hylo-config.json`, `.hylo/tool-output/`,
+  the benchmark block `hylo:` and the trial schema `hylo-trial-1.0`.
+- **Toolkit sources in the trial record**: for every toolkit a Hylo session was
+  served, `execution.toolkits` (and `toolbase.sources` in `trial.json`) gives its
+  version and, for a linked source checkout, the git revision, whether it had
+  uncommitted changes and a digest of its content, read before and after the run
+  (`changed_during_run`).
+- **The system under test as an operator input**: `toolbench external hylo
+  --toolbase-profile FILE [--toolbase-loadout NAME]` serves the root that loadout in
+  place of the benchmark's, so one task runs on successive toolkit versions with an
+  unchanged `task_sha256`. A variant with no system prompt keeps the configured root
+  prompt (`execution.role_prompt`), for a system whose own prompt is under test.
+- **`--max-cost-usd`** on `external hylo`: stops the trial once the session's recorded
+  spend reaches it (`execution.stopped_by: cost_limit`). An engine a subscription pays for
+  bills nothing, so it is counted at what its tokens would cost at API prices
+  (`execution.cost_limit_basis: api_equivalent`). `execution.cost_limit_enforced` is false
+  when the engines reported neither, so the limit was never in force.
+- Old runs of a benchmark that names a `checks:` module do not compare with new runs of it:
+  the module now enters the task digest.
+- **`references`** in `external-run.json`: digests of the files a benchmark names by
+  path (`checks`, `ground_truth.dir`, the `hylo:` block's files), which may sit outside
+  its directory. They are part of `task_sha256` when there are any, and their drift is
+  refused.
+- **A Toolbase toolkit** in `toolkit/` (`tb install -e toolkit`): `DefineEval`,
+  `CheckEval`, `StartTrial`, `TrialStatus`, `StopTrial`, `ListTrials`, `ReadTrial`,
+  `CompareTrials`, `ReviewTemplate`, `SubmitReview`, `GradeTrial`, in four bundles
+  (`define`, `run`, `read`, `judge`) so that roles can be kept apart by grants, with
+  the skill `running_evals`. `run` and `read` show neither an eval's expectations nor a
+  judgement of a trial; `CompareTrials` is in `define` and `judge`. An eval is written
+  whole or not at all and is not edited afterwards. A trial's process is identified by
+  its pid and start time before it is signalled. The toolkit setting
+  `trial_workspace_files` names a directory copied into every trial workspace, for what
+  the operator decides, such as agent settings that confine its shell (beside the seed files, never in place of
+  one), and `trial_toolkits`
+  the loadout a trial is served when `StartTrial` is given none. `TrialStatus` lists
+  `source_warnings` for a linked toolkit that was not one committed state.
+- `examples/eval_minimal`, and the guide `userdocs/guides/evals.md`.
+
+### Changed
+
+- `toolbench external conjure` remains, as the same adapter on the `conjure` package
+  (Hylo before its 0.3.0) with that package's names. A `conjure:` benchmark block is
+  read by `external hylo` too; declaring both blocks is refused.
+- `examples/external/conjure.yaml` is now `examples/external/hylo.yaml`.
+- Benchmark and workspace inventories leave out `.DS_Store`, `Thumbs.db` and
+  `desktop.ini`, so opening a benchmark directory in a file browser is no longer drift.
 
 ## [0.12.0] — 2026-10-22
 

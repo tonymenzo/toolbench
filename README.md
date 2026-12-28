@@ -133,7 +133,15 @@ MIT
 
 ### External orchestration
 
-Use `toolbench external prepare`, `external evaluate`, or `external conjure` to
+Use `toolbench external prepare`, `external evaluate`, or `external hylo` to
 score final artifacts without harness telemetry. See
-[external workflows](userdocs/external-runs.md) for provenance, Conjure setup and
+[external workflows](userdocs/external-runs.md) for provenance, Hylo setup and
 acceptance semantics.
+
+### Evals
+
+A task can be judged by a written review instead of a rubric (`kind: eval`): it names
+the quantities a complete answer contains and the questions a reviewer answers.
+`toolbench external review` records the review of a run, and `toolbench external
+compare` lays the runs of one eval side by side, with the toolkit versions and source
+revisions each ran on. See [evals](userdocs/guides/evals.md).
