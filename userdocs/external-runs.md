@@ -46,7 +46,7 @@ Install Hylo 0.4.18 or later in the same environment. It is distributed from its
 [releases](https://github.com/tonymenzo/hylo/releases), not from PyPI:
 
 ```sh
-pip install 'hylo[claude_agent] @ https://github.com/tonymenzo/hylo/releases/download/v0.4.18/hylo-0.4.18-py3-none-any.whl'
+pip install 'hylo[claude_agent] @ https://github.com/tonymenzo/hylo/releases/download/v0.4.19/hylo-0.4.19-py3-none-any.whl'
 ```
 
 Toolbench has no extra for it, because an extra would look the name up on PyPI.
