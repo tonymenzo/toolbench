@@ -40,7 +40,8 @@ class ReadTrial(BaseTool):
 
     section:
       summary       status, limits, agents with model and tool counts, tool
-                    calls by name, cost, the toolkits served and their sources
+                    calls by name, cost, the toolkits served and their sources,
+                    and any workspace file changed since the trial ended
       tool_calls    the tool calls in order: agent, name, arguments, whether
                     it succeeded, and the start of the result. Filter by
                     `agent`, `tool`, `errors_only`; page with `offset`, `limit`
@@ -125,7 +126,7 @@ class ReadTrial(BaseTool):
         return ok(conversation=page, **paging)
 
     def _summary(self, run: Path) -> dict:
-        from toolbench.external import read
+        from toolbench.external import read, workspace_changes
         from .trials import state
         out = state(self.base_directory, run)
         manifest = read(run / "external-run.json")
@@ -142,6 +143,10 @@ class ReadTrial(BaseTool):
                              for a in trial.get("agents") or []]
             out["totals"] = {k: totals.get(k) for k in ("agents", "n_tool_calls", "n_tool_errors",
                                                         "tool_calls_by_name", "tokens", "cost_usd", "billing")}
+        changes = workspace_changes(run)
+        if changes and any(changes.values()):
+            # Written in after the trial ended, by whoever read it: not the trial's work.
+            out["workspace_changed_after_trial"] = {k: v[:20] for k, v in changes.items() if v}
         # The rubric grade, where the eval has one, is a judgement: GradeTrial gives it.
         return out
 

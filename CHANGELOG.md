@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 
 - **Toolkit 0.1.1: a tool's failure is a failed call.** The eval tools returned a refusal or a faulty input as `{"status": "error"}` JSON, which an agent framework and a trace record as a successful call. They now return a failure whose text opens with `Error: <message>`, followed by the same JSON. The `toolbench` package itself is unchanged.
+- **A reported pure number is compared with its context value however its unit is written.** A review that gave `"unit": "1"` for a quantity the eval states without a unit was answered "not compared", and the quantity dropped out of the comparison of trials. An empty unit, `1` and `dimensionless` are the same unit.
+- **A trial's summary names workspace files changed after the trial ended.** `ReadTrial` with `section: summary` compares the workspace with the trial's first evaluation and lists files added, removed or changed since, under `workspace_changed_after_trial`. A trial is judged from its workspace, and a reader who writes in it leaves files that are not the trial's work.
 
 ---
 

@@ -214,6 +214,12 @@ def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
     return out
 
 
+def _unit(unit):
+    """A unit as compared: a pure number is written in several ways."""
+    text = (unit or "").strip()
+    return None if text.lower() in ("", "1", "dimensionless", "none") else text
+
+
 def _against_context(quantity, value, unit) -> dict:
     """The ratio of a reported value to the eval's context value, when both
     are numbers in the same unit. Context only: nothing is graded on it."""
@@ -221,7 +227,7 @@ def _against_context(quantity, value, unit) -> dict:
     if "value" not in context:
         return {"context": None}
     out = {"context": dict(context)}
-    if (quantity.unit or None) != (unit or None):
+    if _unit(quantity.unit) != _unit(unit):
         out["comparison"] = (f"not compared: reported in {unit!r}, "
                              f"context in {quantity.unit!r}")
         return out

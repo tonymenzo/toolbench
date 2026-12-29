@@ -240,6 +240,15 @@ def test_a_trial_from_start_to_comparison(kit):
     assert "kit 0.1.0-dev.1" in compared["text"]
     assert "give runs, or under" in kit("CompareTrials")["error"]
 
+    # A file written into a trial's workspace after it ended is named: it is not the trial's work.
+    assert "workspace_changed_after_trial" not in summary
+    workspace = kit.base / "trials/triangle/dev-1/workspace"
+    (workspace / "copied.json").write_text("{}")
+    (workspace / "results.json").write_text("{}")
+    kit("GradeTrial", run="trials/triangle/dev-1")              # a later evaluation does not make it the trial's
+    after = kit("ReadTrial", run="trials/triangle/dev-1", section="summary")
+    assert after["workspace_changed_after_trial"] == {"added": ["copied.json"], "changed": ["results.json"]}
+
 
 def test_one_trial_at_a_time_and_stop(kit):
     define(kit)
