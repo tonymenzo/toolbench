@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- Dashboard: a trial's overview scrolls inside its panel. A long one (a review with many gaps) ran
+  on under the status bar.
+- Dashboard: a verdict and the axis it belongs to are set apart in a trial's review.
+
+### Changed
+- Dashboard: the matrix legend opens from the word `legend` under the matrix and takes no room
+  until then.
+
 ---
 
 ## [0.13.2] — 2026-12-29
