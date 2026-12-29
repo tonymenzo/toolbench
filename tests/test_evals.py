@@ -230,6 +230,18 @@ def test_ratio_is_context_never_a_score(eval_dir, tmp_path):
     assert "ratio" not in other_unit["quantities"]["width"]
 
 
+@pytest.mark.parametrize("unit", ["1", "dimensionless", " ", None])
+def test_a_pure_number_is_compared_however_its_unit_is_written(tmp_path, unit):
+    run = tmp_path / "run"
+    prepare(make_eval(tmp_path, EVAL.replace("    - id: lifetime", "    - id: coupling\n      description: A coupling\n"
+                                             "      context: {value: 0.5, source: s}\n    - id: lifetime")), run)
+    finished(run)
+    stored = review.submit(run, document(quantities={
+        "width": {"reported": False, "note": "n"}, "lifetime": {"reported": False, "note": "n"},
+        "coupling": {"value": 0.25, "unit": unit, "where": "f"}}))
+    assert stored["quantities"]["coupling"]["ratio"] == 0.5
+
+
 def test_only_a_finished_untouched_run_is_reviewed(eval_dir, tmp_path):
     run = tmp_path / "run"
     prepare(eval_dir, run)

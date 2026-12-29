@@ -182,6 +182,21 @@ def evaluate(run_dir,execution_status=None):
     return result
 
 
+def workspace_changes(run_dir):
+    """Files of a trial's workspace that are no longer as its first
+    evaluation recorded them, as ``{added, removed, changed}``; None where
+    the trial has no evaluation or its workspace cannot be listed. A trial is
+    judged from its workspace, so one written in afterwards is no longer the
+    trial's."""
+    run=Path(run_dir)
+    try:
+        recorded=min((read(p) for p in (run/'evaluations').glob('*.json')),key=lambda r:r.get('evaluated_at') or 0)['artifacts']
+        now_=inventory(run/'workspace',allow_internal_links=True,escaping_links='record')
+    except (OSError,ValueError,KeyError):return None
+    return {'added':sorted(set(now_)-set(recorded)),'removed':sorted(set(recorded)-set(now_)),
+            'changed':sorted(p for p in set(now_)&set(recorded) if now_[p]!=recorded[p])}
+
+
 @click.group('external')
 def external():
     """Prepare and grade external workflows without agent telemetry."""
