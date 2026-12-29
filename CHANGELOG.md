@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Toolkit 0.1.1: a tool's failure is a failed call.** The eval tools returned a refusal or a faulty input as `{"status": "error"}` JSON, which an agent framework and a trace record as a successful call. They now return a failure whose text opens with `Error: <message>`, followed by the same JSON. The `toolbench` package itself is unchanged.
+
+---
+
 ## [0.13.0] — 2026-12-27
 
 Evals: tasks judged by a written review instead of a rubric, run through the external

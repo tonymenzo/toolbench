@@ -42,7 +42,16 @@ DRIVER = textwrap.dedent('''
 ''')
 
 
+def _result(text: str) -> dict:
+    """A tool's JSON, under its ``Error: `` line when the call failed."""
+    failed = text.startswith("Error: ")
+    data = json.loads(text[text.index("\n{") + 1:] if failed else text)
+    assert failed == (data.get("status") == "error"), text[:200]     # a failure reads as one, and only a failure
+    return data
+
+
 @pytest.fixture
+
 def kit(tmp_path, monkeypatch):
     """The toolkit's tools bound to a working directory, with scripted trials."""
     monkeypatch.syspath_prepend(str(TOOLKIT))
@@ -61,7 +70,7 @@ def kit(tmp_path, monkeypatch):
                         + ([str(toolkits)] if toolkits else []))
 
     def call(tool, /, **args):
-        return json.loads(getattr(tools, tool)(base_directory=str(base), **args)._run())
+        return _result(getattr(tools, tool)(base_directory=str(base), **args)._run())
 
     call.base, call.mode = base, mode
     yield call
@@ -358,14 +367,14 @@ def test_operator_files_reach_every_trial_workspace(kit, tmp_path):
     (files / ".agent").mkdir(parents=True)
     (files / ".agent/settings.json").write_text("{}")
     define(kit)
-    out = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
+    out = _result(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
                                       eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml",
                                       timeout_s=30)._run())
     assert out["status"] == "ok", out
     assert (kit.base / "trials/triangle/a/workspace/.agent/settings.json").is_file()
     done = kit("TrialStatus", run="trials/triangle/a", wait_s=20)
     assert done["phase"] == "completed", done
-    missing = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(tmp_path / "none"),
+    missing = _result(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(tmp_path / "none"),
                                           eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
                                           timeout_s=30)._run())
     assert "not a directory" in missing["error"] and not (kit.base / "trials/triangle/b").exists()
@@ -376,14 +385,14 @@ def test_the_sessions_default_loadout_is_what_a_trial_is_served(kit, tmp_path):
     default = tmp_path / "operator-loadout.yaml"                 # outside the working directory
     default.write_text("versions:\n  kit: 2.0.0\ntoolkits:\n  kit: {}\n")
     define(kit)
-    started = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(default),
+    started = _result(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(default),
                                           eval_dir="evals/triangle", run="trials/triangle/a", config="trial.yaml",
                                           timeout_s=30)._run())
     assert started["status"] == "ok", started
     assert kit("TrialStatus", run="trials/triangle/a", wait_s=20)["phase"] == "completed"
     served = (kit.base / "trials/triangle/a/.toolbase/loadouts/operator-loadout.yaml").read_text()
     assert "kit: 2.0.0" in served
-    gone = json.loads(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(tmp_path / "none.yaml"),
+    gone = _result(tools.StartTrial(base_directory=str(kit.base), trial_toolkits=str(tmp_path / "none.yaml"),
                                        eval_dir="evals/triangle", run="trials/triangle/b", config="trial.yaml",
                                        timeout_s=30)._run())
     assert "trial_toolkits" in gone["error"]
@@ -416,7 +425,7 @@ def test_operator_files_that_cannot_be_placed_leave_no_run(kit, tmp_path):
     assert made["status"] == "ok", made
 
     def start(files, run):
-        return json.loads(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
+        return _result(tools.StartTrial(base_directory=str(kit.base), trial_workspace_files=str(files),
                                            eval_dir="evals/seeded", run=run, config="trial.yaml", timeout_s=30)._run())
 
     clash = tmp_path / "clash"
