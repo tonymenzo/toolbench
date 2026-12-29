@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.13.2] — 2026-12-29
+
 ### Added
 - The dashboard shows eval trials (`toolbench external run`, the toolkit's `StartTrial`). A
   directory with trials beneath it is a run, a trial a square, in the order they started, with
