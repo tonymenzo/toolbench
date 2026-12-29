@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.13.3] — 2026-12-29
+
 ### Fixed
 - Dashboard: a trial's overview scrolls inside its panel. A long one (a review with many gaps) ran
   on under the status bar.
