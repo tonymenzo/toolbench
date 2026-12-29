@@ -477,6 +477,7 @@ async function renderInspector(run) {
     return;
   }
   const key = `${ui.trial}|${ui.itab}|${ui.ffile}`;
+  body.dataset.tab = ui.itab;   // the overview scrolls as a whole; the others scroll their own parts
   try {
     if (ui.itab === "prompts") {
       if (body.dataset.key !== key) await renderPrompts(run, body);  // prompts never change
@@ -1138,7 +1139,10 @@ const MARKUP = `
       </nav>
       <div id="view-matrix">
         <div id="matrix" class="matrix"></div>
-        <div id="legend" class="legend" aria-label="Matrix legend"></div>
+        <details id="legend-pop" class="legend-pop">
+          <summary>legend</summary>
+          <div id="legend" class="legend" aria-label="Matrix legend"></div>
+        </details>
         <h2 class="label recent-label">recent</h2>
         <ol id="recent" class="recent"></ol>
       </div>
@@ -1233,6 +1237,10 @@ function mount(container, options = {}) {
   });
   on(document, "keydown", (e) => {
     if (e.key === "Escape" && !$("library").hidden) { closeLibrary(); $("more").focus(); }
+    if (e.key === "Escape") $("legend-pop").open = false;
+  });
+  on(document, "pointerdown", (e) => {
+    if (!e.composedPath().includes($("legend-pop"))) $("legend-pop").open = false;
   });
   // Re-fit the run strip when the bar's room for it changes.
   const fit = new ResizeObserver(() => {
