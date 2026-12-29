@@ -34,6 +34,7 @@ from toolbench.core.failure_modes import EXCLUDED_FROM_METRICS, HARD_PROCESS_FAI
 from toolbench.core.run_status import STALE_AFTER_S, STATUS_FILE
 from toolbench.core.trajectory import EVENTS_FILE
 from toolbench.core.trial_start import PROMPTS_FILE, SANDBOX_INIT_FILE
+from toolbench.dashboard import evals
 
 # Finished-trial states, mirroring how `aggregate` scores rows:
 #   excluded  EXCLUDED_FROM_METRICS (a subscription quota stop): no
@@ -61,7 +62,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 # Per-run tallies. A trial is in exactly one of the states after "planned".
 _COUNT_KEYS = ("planned", "queued", "running", "interrupted", "passed", "failed",
-               "crashed", "excluded", "leak")
+               "crashed", "excluded", "leak", "unreviewed")
 
 
 class _FileCache:
@@ -161,13 +162,18 @@ def _safe_name(name: str) -> bool:
 def discover_runs(root: Path) -> list[Path]:
     """Every run directory under `root` (inclusive), sorted by path.
 
-    Run directories are not descended into, and the `bundle/` of a
-    `toolbench export` (which carries a copy of the manifest) is skipped.
+    A run is a directory with a `manifest.json`, or one whose children are
+    eval trials (`toolbench.dashboard.evals`). Run directories are not
+    descended into, and the `bundle/` of a `toolbench export` (which carries
+    a copy of the manifest) is skipped.
     """
     found = []
     for dirpath, dirnames, filenames in os.walk(root):
-        if "manifest.json" in filenames:
+        if "manifest.json" in filenames or evals.is_run(Path(dirpath)):
             found.append(Path(dirpath))
+            dirnames[:] = []
+            continue
+        if evals.RUN_FILE in filenames:      # a trial on its own: its parent is the run
             dirnames[:] = []
             continue
         if "run.json" in filenames:
@@ -222,6 +228,7 @@ class CampaignReader:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).resolve()
         self._cache = _FileCache()
+        self._evals = evals.EvalReader(self._cache)
 
     # ── public API ──────────────────────────────────────────────────
 
@@ -262,6 +269,10 @@ class CampaignReader:
         run_dir = self._resolve(run_id)
         if run_dir is None or not _safe_name(trial_id):
             return None
+        if self._is_eval(run_dir):
+            trial_dir = self._trial_dir(run_id, trial_id)
+            return ({"run_id": run_id, **self._evals.detail(trial_dir, time.time())}
+                    if trial_dir else None)
         rows = self._cache.load(run_dir / "trials.jsonl", _parse_rows) or []
         row = next((r for r in rows if r.get("trial_id") == trial_id), None)
         log_path = run_dir / "trials" / trial_id / "console.log"
@@ -361,6 +372,8 @@ class CampaignReader:
         trial_dir = self._trial_dir(run_id, trial_id)
         if trial_dir is None:
             return None
+        if evals.is_trial(trial_dir):
+            return self._evals.events(trial_dir, _parse_transcript, since)
         path = trial_dir / EVENTS_FILE
         if path.is_file():
             with open(path, "rb") as fh:
@@ -428,6 +441,9 @@ class CampaignReader:
         run_dir = self._resolve(run_id)
         if run_dir is None or not _safe_name(trial_id):
             return None
+        if self._is_eval(run_dir):
+            trial_dir = run_dir / trial_id
+            return trial_dir if evals.is_trial(trial_dir) else None
         trial_dir = run_dir / "trials" / trial_id
         return trial_dir if trial_dir.is_dir() else None
 
@@ -436,7 +452,8 @@ class CampaignReader:
         trial_dir = self._trial_dir(run_id, trial_id)
         if trial_dir is None:
             return None
-        for source, name in (("sandbox", "sandbox"), ("artifacts", "artifacts")):
+        for source, name in (("sandbox", "sandbox"), ("artifacts", "artifacts"),
+                             ("sandbox", evals.WORKSPACE)):
             if (trial_dir / name).is_dir():
                 return trial_dir, source, trial_dir / name
         return trial_dir, "none", None
@@ -447,7 +464,13 @@ class CampaignReader:
         candidate = (self.root / run_id).resolve()
         if not candidate.is_relative_to(self.root):
             return None
-        return candidate if (candidate / "manifest.json").is_file() else None
+        if (candidate / "manifest.json").is_file() or evals.is_run(candidate):
+            return candidate
+        return None
+
+    @staticmethod
+    def _is_eval(run_dir: Path) -> bool:
+        return not (run_dir / "manifest.json").is_file()
 
     def _liveness(self, run_dir: Path, now: float) -> dict:
         status = self._cache.load(run_dir / STATUS_FILE, _parse_json)
@@ -470,6 +493,8 @@ class CampaignReader:
                 "abort_reason": None, "error": None}
 
     def _run_state(self, run_dir: Path, now: float) -> dict:
+        if self._is_eval(run_dir):
+            return self._evals.run_state(run_dir, self.root, now)
         manifest = self._cache.load(run_dir / "manifest.json", _parse_json) or {}
         live = self._liveness(run_dir, now)
         run_live = live["state"] == "running"

@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+- The dashboard shows eval trials (`toolbench external run`, the toolkit's `StartTrial`). A
+  directory with trials beneath it is a run, a trial a square, in the order they started, with
+  its state from the review: every axis passed, not every axis, or not reviewed yet. A running
+  trial's activity is read from its session as it is written. A trial's overview carries the
+  review (summary, each axis with its reason, gaps, tool defects) and the revision of each
+  toolkit it ran on.
+- A `reviews` view for a run of eval trials: one row a trial, with its revision, a column for each
+  axis and the review's summary.
+- The dashboard can be drawn inside another program's page. `toolbench.dashboard.assets()` names
+  its stylesheet and script, `CampaignReader` reads a directory, `answer(reader, route, query)`
+  replies to what the page asks, and `ToolbenchDashboard.mount(container, {api, css, theme})`
+  draws it in a shadow root in the host's colours, sized to its container. toolbench's own page
+  mounts the same script and is unchanged.
+
 ---
 
 ## [0.13.1] — 2026-12-29
