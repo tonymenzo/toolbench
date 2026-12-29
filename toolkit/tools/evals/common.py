@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from orchestral.tools.base.tool import ToolError as Failure
+
 
 class ToolError(ValueError):
     """A refusal the agent can act on; its message is returned as the result."""
@@ -32,8 +34,11 @@ def ok(**fields) -> str:
     return json.dumps({"status": "ok", **fields}, indent=2, default=str)
 
 
-def failed(message: str, **fields) -> str:
-    return json.dumps({"status": "error", "error": message, **fields}, indent=2, default=str)
+def failed(message: str, **fields) -> Failure:
+    """A failed call: a line ``Error: <message>``, which is what marks it as one
+    for the agent and in a record, then the same JSON a result has."""
+    body = json.dumps({"status": "error", "error": message, **fields}, indent=2, default=str)
+    return Failure(f"Error: {message}\n{body}")
 
 
 def run_tool(body) -> str:
