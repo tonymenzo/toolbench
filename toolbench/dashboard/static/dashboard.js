@@ -1,6 +1,11 @@
 /* toolbench run dashboard — client.
  *
- * Polls /api/state and re-renders one run. The inspector follows the most
+ * `ToolbenchDashboard.mount(container, options)` draws the dashboard in
+ * `container`. toolbench's own page (index.html) mounts it over the whole
+ * window; another program's page mounts it inside one of its views, with
+ * `options.api` giving it the data (see `mount`). One dashboard a page.
+ *
+ * Polls the state and re-renders one run. The inspector follows the most
  * recently started trial until the viewer picks one (which pins it);
  * "follow" resumes. Selection lives in the URL hash so a reload keeps the
  * view. Everything read from disk is inserted as text, never as HTML. */
@@ -11,19 +16,23 @@ const TRIAL_LABEL = {
   queued: "queued", running: "running", interrupted: "interrupted",
   passed: "passed", failed: "not passed", crashed: "crashed (scored 0)",
   excluded: "excluded (not scored)", leak: "integrity leak (scored 0)",
+  unreviewed: "finished, not reviewed",
 };
+// An eval trial is judged by a review: every axis passed, or not.
+const EVAL_LABEL = { passed: "reviewed: all axes pass", failed: "reviewed: not all axes pass" };
+const label = (run, state) => (run?.kind === "eval" && EVAL_LABEL[state]) || TRIAL_LABEL[state];
 const RUN_LABEL = {
   running: "live", finished: "finished", aborted: "aborted", failed: "failed",
   stale: "stale", unknown: "no heartbeat",
 };
-const PROGRESS_ORDER = ["passed", "failed", "crashed", "leak", "excluded", "interrupted", "running"];
+const PROGRESS_ORDER = ["passed", "failed", "unreviewed", "crashed", "leak", "excluded", "interrupted", "running"];
 // Finished trials that enter the metrics (summary.txt leaves out only "excluded").
 const SCORED = new Set(["passed", "failed", "crashed", "leak"]);
 
 const ui = {
   state: null,
   run: null,        // selected run id (campaign mode)
-  view: "matrix",   // "matrix" | "summary"
+  view: "matrix",   // "matrix" | "summary" | "reviews" (an eval run)
   trial: null,      // trial shown in the inspector
   follow: true,     // inspector tracks the newest active trial
   itab: "overview", // inspector tab: "overview" | "log" | "prompts" | "files"
@@ -40,7 +49,14 @@ const ui = {
   timer: null,
 };
 
-const $ = (id) => document.getElementById(id);
+// Set by mount(): where the dashboard is drawn and how it gets its data.
+const at = {
+  scope: document,  // the document, or the shadow root of a host's container
+  app: null,        // the element holding the markup
+  page: true,       // toolbench's own page: the address, the title and the theme are its to set
+  api: (route, params = {}) => fetch(`/api/${route}?${new URLSearchParams(params)}`, { cache: "no-store" }),
+};
+const $ = (id) => at.scope.getElementById(id);
 
 /* ── utilities ────────────────────────────────────────────── */
 
@@ -83,16 +99,17 @@ const fmt = {
   },
 };
 
-const done = (c) => c.passed + c.failed + c.crashed + c.excluded + c.leak;
+const done = (c) => c.passed + c.failed + c.crashed + c.excluded + c.leak + (c.unreviewed || 0);
 const bin = (s) => ((Number(s) || 0) >= 1 ? 4 : Math.min(3, Math.floor((Number(s) || 0) * 4)));
 const short = (tid) => tid.replace(/__seed\d+$/, "");
 
 /* ── hash <-> selection ───────────────────────────────────── */
 
 function readHash() {
+  if (!at.page) return;
   const p = new URLSearchParams(location.hash.slice(1));
   ui.run = p.get("run");
-  ui.view = p.get("view") === "summary" ? "summary" : "matrix";
+  ui.view = ["summary", "reviews"].includes(p.get("view")) ? p.get("view") : "matrix";
   ui.trial = p.get("trial");
   ui.follow = !ui.trial;
   const pane = p.get("pane");
@@ -102,6 +119,7 @@ function readHash() {
 }
 
 function writeHash() {
+  if (!at.page) return;
   const p = new URLSearchParams();
   if (ui.run && ui.state?.mode === "campaign") p.set("run", ui.run);
   if (ui.view !== "matrix") p.set("view", ui.view);
@@ -120,6 +138,7 @@ function square(t, { live = true } = {}) {
   } else if (t.state === "crashed") glyph = "!";
   else if (t.state === "excluded") glyph = "–";
   else if (t.state === "leak") glyph = "⚑";
+  else if (t.state === "unreviewed") glyph = "?";
   if (!live) return h("span", { class: cls, "aria-hidden": "true" }, glyph);
   if (t.trial_id === ui.trial) cls += " sel";
   return h("button", {
@@ -136,6 +155,8 @@ function tip(anchor, t) {
   if (t.failure_mode && t.failure_mode !== "NONE") parts.push(t.failure_mode);
   if (t.wall_clock_s) parts.push(fmt.dur(t.wall_clock_s));
   if (t.state === "running") parts.push(`up ${fmt.ago(t.started_at)}`, `last out ${fmt.ago(t.last_activity)}`);
+  parts.push(...Object.entries(t.revisions || {}).map(([k, v]) => `${k} ${v}`));
+  parts.push(...Object.entries(t.verdicts || {}).map(([k, v]) => `${k}: ${v}`));
   showTip(anchor, t.trial_id, parts.join("  ·  "));
 }
 
@@ -262,7 +283,7 @@ function renderBar(s, run) {
   // A campaign is named by its directory; a single run by its benchmark.
   const title = s.mode === "campaign" ? s.name : run?.benchmark || s.name;
   $("bench").textContent = title;
-  document.title = `${s.live_runs ? "● " : ""}${title} · toolbench`;
+  if (at.page) document.title = `${s.live_runs ? "● " : ""}${title} · toolbench`;
 
   $("runs").hidden = s.mode !== "campaign";
   if (s.mode === "campaign") renderRuns(s);
@@ -286,7 +307,7 @@ function renderHead(run) {
     fig("trials", `${done(c)}`, `/${c.planned}`),
     fig("active", `${c.running}`, `/${run.parallel}`),
     fig("passed", `${c.passed}`, `/${scored}`),
-    fig("reach", fmt.r(reach)),
+    fig(run.kind === "eval" ? "review" : "reach", fmt.r(reach)),
   ];
   // Subscription runs: no metered spend, so no cap applies; the API-equivalent
   // figure is an estimate, labelled as one (matching summary.txt).
@@ -339,7 +360,8 @@ function renderLegend() {
     item(s("interrupted"), "interrupted"),
     item(s("crashed"), "! crashed"),
     item(s("excluded"), "– excluded"),
-    item(s("leak"), "⚑ leak"));
+    item(s("leak"), "⚑ leak"),
+    item(s("unreviewed"), "? not reviewed"));
 }
 
 function renderMatrix(run) {
@@ -352,7 +374,7 @@ function renderMatrix(run) {
   const header = h("div", { class: "row" },
     h("div", { class: "cellname hdr" }, "cell"),
     h("div", { class: "seeds hdr" }, Array.from({ length: n }, (_, i) => h("span", { class: "idx" }, i))),
-    h("div", { class: "stats hdr" }, "mean reach", h("span", { class: "pass" }, "pass")));
+    h("div", { class: "stats hdr" }, run.kind === "eval" ? "mean review" : "mean reach", h("span", { class: "pass" }, "pass")));
   const rows = run.cells.map((c) => h("div", { class: "row" },
     h("div", { class: "cellname" }, h("b", {}, c.condition ?? "—"), h("span", {}, c.model ?? "")),
     h("div", { class: "seeds" }, c.trials.map((t) => square(t))),
@@ -371,10 +393,28 @@ function renderRecent(run) {
     return;
   }
   ol.replaceChildren(...run.recent.map((t) => h("li", { onclick: () => pin(t.trial_id), title: t.trial_id },
-    h("span", { class: `tag ${t.state}` }, t.state === "failed" ? "miss" : t.state === "passed" ? "pass" : t.state),
+    h("span", { class: `tag ${t.state}` }, t.state === "failed" ? (run.kind === "eval" ? "mixed" : "miss") : t.state === "passed" ? "pass" : t.state),
     h("span", { class: "tid" }, short(t.trial_id)),
     h("span", { class: "num" }, fmt.r(t.score)),
     h("span", { class: "num wall" }, fmt.dur(t.wall_clock_s)))));
+}
+
+/* An eval run's reviews: one row per trial, in the order the trials were
+   made, with the toolkit revision it ran on and each axis's verdict. */
+function renderReviews(run) {
+  const axes = [...new Set(run.reviews.flatMap((r) => Object.keys(r.verdicts || {})))];
+  const head = h("tr", {}, h("th", {}, "trial"), h("th", {}, "revision"),
+    axes.map((a) => h("th", {}, a.replaceAll("_", " "))), h("th", { class: "sum" }, "review"));
+  const rows = run.reviews.map((r) => h("tr", { class: r.trial_id === ui.trial ? "sel" : null, onclick: () => pin(r.trial_id) },
+    h("td", { class: "tid" }, r.trial_id),
+    h("td", { class: "rev" }, Object.entries(r.revisions || {}).map(([k, v]) => h("div", { title: k }, v))),
+    r.verdicts
+      ? axes.map((a) => h("td", {}, h("span", { class: `verdict ${r.verdicts[a] || ""}` }, r.verdicts[a] || "—")))
+      : h("td", { colspan: String(axes.length || 1), class: "empty" }, TRIAL_LABEL[r.state] || r.state),
+    h("td", { class: "sum" }, h("div", {}, r.summary || ""))));
+  $("view-reviews").replaceChildren(run.reviews.length
+    ? h("table", { class: "reviews" }, h("thead", {}, head), h("tbody", {}, rows))
+    : h("p", { class: "empty" }, "No trials."));
 }
 
 async function renderSummary(run) {
@@ -382,7 +422,7 @@ async function renderSummary(run) {
   if (ui.summaryFor === run.id) return;
   pre.textContent = "loading…";
   try {
-    const res = await fetch(`/api/summary?run=${encodeURIComponent(run.id)}`, { cache: "no-store" });
+    const res = await at.api("summary", { run: run.id });
     if (!res.ok) throw new Error(res.status);
     pre.textContent = await res.text();
     ui.summaryFor = run.id;
@@ -410,8 +450,7 @@ function pin(trialId) {
 const MARK_GLYPH = { same: "", modified: "~", added: "+", deleted: "−" };
 
 async function trialApi(route, run, extra = {}) {
-  const q = new URLSearchParams({ run: run.id, trial: ui.trial, ...extra });
-  const res = await fetch(`/api/${route}?${q}`, { cache: "no-store" });
+  const res = await at.api(route, { run: run.id, trial: ui.trial, ...extra });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(res.status);
   return res.json();
@@ -421,7 +460,7 @@ async function renderInspector(run) {
   const btn = $("follow");
   btn.className = `ghost follow ${ui.follow ? "on" : ""}`;
   btn.textContent = ui.follow ? "● following" : "follow live";
-  for (const b of document.querySelectorAll(".itabs button")) {
+  for (const b of at.scope.querySelectorAll(".itabs button")) {
     b.setAttribute("aria-selected", String(b.dataset.itab === ui.itab));
   }
   $("trial-id").textContent = ui.trial || "—";
@@ -600,10 +639,11 @@ async function renderOverview(run, body) {
     return;
   }
   const out = [];
-  const state = r.failure_mode === "INTEGRITY_LEAK" ? "leak" : r.ok ? "passed" : "failed";
+  const state = r.state || (r.failure_mode === "INTEGRITY_LEAK" ? "leak" : r.ok ? "passed" : "failed");
   const kv = [
-    ["outcome", h("span", { class: `tag ${state}` }, TRIAL_LABEL[state])],
-    ["reach", fmt.r(r.score)],
+    ["outcome", h("span", { class: `tag ${state}` }, label(run, state))],
+    [run.kind === "eval" ? "review" : "reach", fmt.r(r.score)],
+    ...Object.entries(r.revisions || {}).map(([k, v]) => [`${k} revision`, v]),
     ["failure", r.failure_mode && r.failure_mode !== "NONE" ? r.failure_mode : null],
     ["model", r.resolved_model || r.model],
     ["wall", fmt.dur(r.wall_clock_s)],
@@ -623,6 +663,7 @@ async function renderOverview(run, body) {
       h("li", {}, h("span", { class: ok ? "ok" : "no" }, ok ? "■" : "□"), id,
         !ok && r.stage_credits?.[id] > 0 ? h("span", { class: "credit" }, fmt.r(r.stage_credits[id])) : null))));
   }
+  if (r.review) out.push(...reviewView(r.review));
   // Per-tool counts; a name opens the tools tab narrowed to that tool.
   const tools = Object.entries(r.tool_calls_by_name || {}).sort((a, b) => b[1] - a[1]);
   if (tools.length) {
@@ -636,6 +677,22 @@ async function renderOverview(run, body) {
         h("span", { class: "n" }, k)))));
   }
   body.replaceChildren(...out);
+}
+
+/* An eval trial's review: its summary, each axis with the reason given,
+   and the gaps and tool defects the reviewer recorded. */
+function reviewView(v) {
+  const out = [h("h3", { class: "label" }, "review", v.reviewer ? h("span", { class: "note" }, v.reviewer) : null)];
+  if (v.summary) out.push(h("p", { class: "review-sum" }, v.summary));
+  out.push(h("dl", { class: "axes" }, v.axes.flatMap((a) => [
+    h("dt", { title: a.question || "" }, h("span", { class: `verdict ${a.verdict || ""}` }, a.verdict || "—"), a.name.replaceAll("_", " ")),
+    h("dd", {}, a.justification || "")])));
+  const list = (title, items, line) => (items.length
+    ? [h("h3", { class: "label" }, `${title} (${items.length})`), h("ul", { class: "findings" }, items.map((x) =>
+      h("li", {}, x.severity ? h("span", { class: "sev" }, x.severity) : null, line(x))))] : []);
+  out.push(...list("gaps", v.gaps, (g) => [g.step || "", g.proposed_tool ? h("small", {}, `proposed: ${g.proposed_tool}`) : null]));
+  out.push(...list("tool defects", v.defects, (d) => [d.tool ? h("b", {}, `${d.tool} `) : null, d.description || ""]));
+  return out;
 }
 
 /* ── log tab ──────────────────────────────────────────────── */
@@ -959,21 +1016,27 @@ function render() {
   }
   if (ui.follow) ui.trial = followTarget(run);
   if (ui.view === "summary" && !run.has_summary) ui.view = "matrix";
+  if (ui.view === "reviews" && run.kind !== "eval") ui.view = "matrix";
   writeHash();
 
   renderHead(run);
-  for (const b of document.querySelectorAll("#views button")) {
+  for (const b of at.scope.querySelectorAll("#views button")) {
     b.setAttribute("aria-selected", String(b.dataset.view === ui.view));
     if (b.dataset.view === "summary") {
+      b.hidden = run.kind === "eval";
       b.disabled = !run.has_summary;
       b.title = run.has_summary ? "" : "written when the run finalizes";
     }
+    if (b.dataset.view === "reviews") b.hidden = run.kind !== "eval";
   }
   $("view-matrix").hidden = ui.view !== "matrix";
   $("view-summary").hidden = ui.view !== "summary";
+  $("view-reviews").hidden = ui.view !== "reviews";
   if (ui.view === "matrix") {
     renderMatrix(run);
     renderRecent(run);
+  } else if (ui.view === "reviews") {
+    renderReviews(run);
   } else {
     renderSummary(run);
   }
@@ -983,16 +1046,18 @@ function render() {
 async function poll() {
   clearTimeout(ui.timer);
   let delay = 3000;
+  // A host's view that is not shown asks for nothing until it is.
+  if (!at.page && !at.app.getClientRects().length) { ui.timer = setTimeout(poll, delay); return; }
   try {
-    const res = await fetch("/api/state", { cache: "no-store" });
+    const res = await at.api("state");
     if (!res.ok) throw new Error(res.status);
     ui.state = await res.json();
     delay = (ui.state.poll_s || 3) * 1000;
     render();
   } catch (e) {
-    $("liveness").replaceChildren(h("span", { class: "state failed" }, "disconnected"));
+    if (at.app) $("liveness").replaceChildren(h("span", { class: "state failed" }, "disconnected"));
   }
-  ui.timer = setTimeout(poll, delay);
+  if (at.app) ui.timer = setTimeout(poll, delay);
 }
 
 /* ── wiring ───────────────────────────────────────────────── */
@@ -1000,7 +1065,7 @@ async function poll() {
 /* Drag the inspector's left edge to resize it; the width persists per
    browser. Double-click restores the default. */
 function initSplitter() {
-  const body = document.querySelector(".body");
+  const body = at.scope.querySelector(".body");
   const handle = $("splitter");
   const KEY = "toolbench-inspector-w";
   const apply = (px) => body.style.setProperty("--inspector-w", `${px}px`);
@@ -1013,7 +1078,7 @@ function initSplitter() {
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     handle.classList.add("dragging");
-    document.body.classList.add("resizing");
+    at.app.classList.add("resizing");
     const right = body.getBoundingClientRect().right;
     const move = (ev) => {
       const w = Math.round(right - ev.clientX);
@@ -1022,7 +1087,7 @@ function initSplitter() {
     const up = () => {
       handle.removeEventListener("pointermove", move);
       handle.classList.remove("dragging");
-      document.body.classList.remove("resizing");
+      at.app.classList.remove("resizing");
       try {
         localStorage.setItem(KEY, String(parseInt(body.style.getPropertyValue("--inspector-w"), 10)));
       } catch { /* storage blocked */ }
@@ -1036,44 +1101,185 @@ function initSplitter() {
   });
 }
 
-$("more").addEventListener("click", () => ($("library").hidden ? openLibrary() : closeLibrary()));
-$("lib-q").addEventListener("input", () => renderLibrary(ui.state));
-$("lib-q").addEventListener("keydown", (e) => {
-  if (e.key === "Enter") $("lib-list").querySelector("button")?.click();
-});
-document.addEventListener("pointerdown", (e) => {
-  if (!$("library").hidden && !e.target.closest("#library, #more")) closeLibrary();
-});
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("library").hidden) { closeLibrary(); $("more").focus(); }
-});
-// Re-fit the run strip when the bar's room for it changes.
-new ResizeObserver(() => {
-  if (ui.state?.mode === "campaign" && $("runs").clientWidth !== ui.dotsW) renderRuns(ui.state);
-}).observe($("runs"));
-$("follow").addEventListener("click", () => { ui.follow = true; render(); });
-for (const b of document.querySelectorAll(".itabs button")) {
-  b.addEventListener("click", () => { ui.itab = b.dataset.itab; render(); });
+const MARKUP = `
+<header class="bar">
+  <div class="bar-left">
+    <span class="mark" aria-hidden="true"></span>
+    <span class="wordmark">tool<span class="wm-bench">bench</span></span>
+    <span class="slash" aria-hidden="true">/</span>
+    <span id="bench" class="bench"></span>
+    <nav id="runs" class="runs" aria-label="Runs" hidden>
+      <div id="dots" class="dots"></div>
+      <button id="more" class="more" type="button" aria-haspopup="dialog" aria-expanded="false"></button>
+      <div id="library" class="library" role="dialog" aria-label="All runs" hidden>
+        <input id="lib-q" class="lib-q" type="search" placeholder="filter runs…" autocomplete="off" spellcheck="false">
+        <ol id="lib-list" class="lib-list"></ol>
+      </div>
+    </nav>
+  </div>
+  <div class="bar-right">
+    <span id="liveness" class="liveness"></span>
+    <button id="theme" class="ghost" type="button" aria-label="Toggle dark mode">◐</button>
+  </div>
+</header>
+
+<main id="app">
+  <section class="head" aria-label="Run">
+    <div id="run-id" class="run-id"></div>
+    <div id="notice" class="notice" hidden></div>
+  </section>
+
+  <div class="body">
+    <section class="primary">
+      <nav id="views" class="views" role="tablist" aria-label="View">
+        <button type="button" role="tab" data-view="matrix" aria-selected="true">matrix</button>
+        <button type="button" role="tab" data-view="summary" aria-selected="false">summary</button>
+        <button type="button" role="tab" data-view="reviews" aria-selected="false" hidden>reviews</button>
+      </nav>
+      <div id="view-matrix">
+        <div id="matrix" class="matrix"></div>
+        <div id="legend" class="legend" aria-label="Matrix legend"></div>
+        <h2 class="label recent-label">recent</h2>
+        <ol id="recent" class="recent"></ol>
+      </div>
+      <pre id="view-summary" class="summary" hidden></pre>
+      <div id="view-reviews" hidden></div>
+    </section>
+
+    <aside class="inspector" aria-label="Trial">
+      <div id="splitter" class="splitter" role="separator" aria-orientation="vertical"
+           aria-label="Resize trial panel" title="Drag to resize · double-click to reset"></div>
+      <div class="inspector-head">
+        <h2 class="label">trial</h2>
+        <button id="follow" class="ghost follow" type="button"></button>
+      </div>
+      <div id="trial-id" class="trial-id">—</div>
+      <nav class="views itabs" role="tablist" aria-label="Trial view">
+        <button type="button" role="tab" data-itab="overview" aria-selected="true">overview</button>
+        <button type="button" role="tab" data-itab="log" aria-selected="false">log</button>
+        <button type="button" role="tab" data-itab="prompts" aria-selected="false">prompts</button>
+        <button type="button" role="tab" data-itab="files" aria-selected="false">sandbox</button>
+      </nav>
+      <div id="inspector"></div>
+    </aside>
+  </div>
+</main>
+
+<footer class="status" aria-label="Run figures">
+  <div id="progress" class="progress" role="img"></div>
+  <dl id="figures" class="figures"></dl>
+</footer>
+
+<div id="tip" class="tip" role="tooltip" hidden></div>
+`;
+
+let unmount = null;
+
+/* Draw the dashboard in `container`.
+ *
+ *   options.api(route, params)  a function returning a fetch Response for one
+ *                 of the server's routes ("state", "trial", "events", ...; see
+ *                 server.py). Given by a host page, which serves the data
+ *                 itself; without it this is toolbench's own page and asks
+ *                 its own server.
+ *   options.css   with `api`: the stylesheet's address on the host. The
+ *                 dashboard is then drawn in a shadow root on `container`, so
+ *                 neither page's styles reach the other; the host sizes
+ *                 `container` and may set the colour variables on it.
+ *   options.theme with `api`: "dark" or "light"; `setTheme` changes it.
+ *
+ * Returns { refresh(), setTheme(theme), unmount() }. */
+function mount(container, options = {}) {
+  if (unmount) unmount();
+  const undo = [];
+  const on = (target, name, fn, opts) => {
+    target.addEventListener(name, fn, opts);
+    undo.push(() => target.removeEventListener(name, fn, opts));
+  };
+  at.page = typeof options.api !== "function";
+  if (at.page) {
+    at.scope = document;
+    at.app = container;
+  } else {
+    at.api = options.api;
+    at.scope = container.shadowRoot || container.attachShadow({ mode: "open" });
+    at.app = h("div", {});
+    at.scope.replaceChildren(h("link", { rel: "stylesheet", href: options.css }), at.app);
+    // The view's size is the container's: the bars and the columns keep to it, not to the window.
+    const size = new ResizeObserver(() => {
+      at.app.style.setProperty("--view-h", `${container.clientHeight}px`);
+      at.app.style.setProperty("--view-w", `${container.clientWidth}px`);
+    });
+    size.observe(container);
+    undo.push(() => size.disconnect());
+  }
+  at.app.className = `tb-app${at.page ? "" : " hosted"}`;
+  at.app.innerHTML = MARKUP;   // a constant of this file; nothing read from a run is put in as markup
+  const setTheme = (theme) => {
+    if (!at.page && ["dark", "light"].includes(theme)) container.dataset.theme = theme;
+  };
+  setTheme(options.theme);
+  Object.assign(ui, { state: null, run: null, view: "matrix", trial: null, follow: true, itab: "overview",
+    inspected: null, feed: null, summaryFor: null });
+
+  $("more").addEventListener("click", () => ($("library").hidden ? openLibrary() : closeLibrary()));
+  $("lib-q").addEventListener("input", () => renderLibrary(ui.state));
+  $("lib-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("lib-list").querySelector("button")?.click();
+  });
+  on(document, "pointerdown", (e) => {
+    // composedPath: inside a host's shadow root the event's target is the host.
+    if (!$("library").hidden && !e.composedPath().some((n) => n.id === "library" || n.id === "more")) closeLibrary();
+  });
+  on(document, "keydown", (e) => {
+    if (e.key === "Escape" && !$("library").hidden) { closeLibrary(); $("more").focus(); }
+  });
+  // Re-fit the run strip when the bar's room for it changes.
+  const fit = new ResizeObserver(() => {
+    if (ui.state?.mode === "campaign" && $("runs").clientWidth !== ui.dotsW) renderRuns(ui.state);
+  });
+  fit.observe($("runs"));
+  undo.push(() => fit.disconnect());
+  $("follow").addEventListener("click", () => { ui.follow = true; render(); });
+  for (const b of at.scope.querySelectorAll(".itabs button")) {
+    b.addEventListener("click", () => { ui.itab = b.dataset.itab; render(); });
+  }
+  for (const b of at.scope.querySelectorAll("#views button")) {
+    b.addEventListener("click", () => { if (!b.disabled) { ui.view = b.dataset.view; render(); } });
+  }
+  if (at.page) {
+    $("theme").addEventListener("click", () => {
+      const cur = document.documentElement.dataset.theme
+        || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      const next = cur === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("toolbench-theme", next); } catch { /* storage blocked */ }
+    });
+    try {
+      const saved = localStorage.getItem("toolbench-theme");
+      if (saved) document.documentElement.dataset.theme = saved;
+    } catch { /* storage blocked */ }
+  }
+  on(window, "scroll", untip, { passive: true });
+  on(at.app, "scroll", untip, { passive: true });
+  // A pasted link or back/forward changes only the hash: apply it in place.
+  // (writeHash uses replaceState, which does not fire this event.)
+  if (at.page) on(window, "hashchange", () => { readHash(); render(); });
+  initSplitter();
+  renderLegend();
+  readHash();
+  poll();
+
+  unmount = () => {
+    clearTimeout(ui.timer);
+    for (const fn of undo) fn();
+    at.app.replaceChildren();
+    at.app = null;
+    unmount = null;
+  };
+  return { refresh: poll, setTheme, unmount };
 }
-for (const b of document.querySelectorAll("#views button")) {
-  b.addEventListener("click", () => { if (!b.disabled) { ui.view = b.dataset.view; render(); } });
-}
-$("theme").addEventListener("click", () => {
-  const cur = document.documentElement.dataset.theme
-    || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  const next = cur === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  try { localStorage.setItem("toolbench-theme", next); } catch { /* storage blocked */ }
-});
-try {
-  const saved = localStorage.getItem("toolbench-theme");
-  if (saved) document.documentElement.dataset.theme = saved;
-} catch { /* storage blocked */ }
-window.addEventListener("scroll", untip, { passive: true });
-// A pasted link or back/forward changes only the hash: apply it in place.
-// (writeHash uses replaceState, which does not fire this event.)
-window.addEventListener("hashchange", () => { readHash(); render(); });
-initSplitter();
-renderLegend();
-readHash();
-poll();
+
+window.ToolbenchDashboard = { mount };
+// toolbench's own page.
+if (document.getElementById("toolbench-page")) mount(document.getElementById("toolbench-page"));

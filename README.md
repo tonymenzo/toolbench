@@ -87,7 +87,7 @@ when it clears the rubric's pass criterion — every stage by default, or reach 
 | `toolbench run`    | Run a benchmark across the harness × loadout × variant × model grid. |
 | `toolbench resume` | Resume an interrupted run; run only the seeds not yet completed.      |
 | `toolbench regrade`| Re-judge a finished run's preserved artifacts after a rubric change.  |
-| `toolbench dashboard` | Watch a run live in the browser: trial matrix, logs, prompts, sandbox. |
+| `toolbench dashboard` | Watch a run live in the browser: trial matrix, logs, prompts, sandbox. Eval trials too, with their reviews. |
 
 Run `toolbench --help` (or `tbe --help`) for the full reference.
 

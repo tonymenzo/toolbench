@@ -45,8 +45,6 @@ from urllib.parse import parse_qs, urlparse
 from toolbench.dashboard.state import CampaignReader
 
 STATIC_DIR = Path(__file__).parent / "static"
-_TRIAL_ROUTES = ("/api/trial", "/api/prompts", "/api/files", "/api/file", "/api/feedback",
-                 "/api/events")
 _CONTENT_TYPES = {".html": "text/html; charset=utf-8",
                   ".css": "text/css; charset=utf-8",
                   ".js": "text/javascript; charset=utf-8"}
@@ -57,6 +55,36 @@ def _int(value: str | None) -> int:
         return max(0, int(value or 0))
     except ValueError:
         return 0
+
+
+def assets() -> dict:
+    """What a host page needs to show the dashboard in one of its own views:
+    the folder of the page's files, the two to load, and the name the script
+    gives itself (`window.ToolbenchDashboard`, whose `mount` draws it). The
+    host serves the files and answers the script's requests with `answer`."""
+    return {"dir": str(STATIC_DIR), "files": ["dashboard.css", "dashboard.js"],
+            "global": "ToolbenchDashboard"}
+
+
+def answer(reader: CampaignReader, route: str, query: dict[str, str],
+           poll_s: float = 3.0) -> dict | str | None:
+    """The reply to one of the page's requests: JSON as a dict, a run's
+    summary as text, None for what is not there. `route` is the path after
+    `/api/`; this server and a host page's both answer through here."""
+    if route == "state":
+        return {**reader.snapshot(), "poll_s": poll_s}
+    if route == "summary":
+        return reader.run_summary(query.get("run", ""))
+    run, trial = query.get("run", ""), query.get("trial", "")
+    routes = {
+        "trial": lambda: reader.trial_detail(run, trial),
+        "prompts": lambda: reader.trial_prompts(run, trial),
+        "files": lambda: reader.list_files(run, trial, query.get("path", "")),
+        "file": lambda: reader.read_file(run, trial, query.get("path", "")),
+        "feedback": lambda: reader.trial_feedback(run, trial),
+        "events": lambda: reader.trial_events(run, trial, _int(query.get("since"))),
+    }
+    return routes[route]() if route in routes else None
 
 
 def make_handler(reader: CampaignReader, poll_s: float) -> type[BaseHTTPRequestHandler]:
@@ -73,29 +101,12 @@ def make_handler(reader: CampaignReader, poll_s: float) -> type[BaseHTTPRequestH
                     self._send_static("index.html")
                 elif url.path.startswith("/static/"):
                     self._send_static(url.path.removeprefix("/static/"))
-                elif url.path == "/api/state":
-                    state = reader.snapshot()
-                    state["poll_s"] = poll_s
-                    self._send_json(state)
-                elif url.path == "/api/summary":
-                    text = reader.run_summary(query.get("run", ""))
-                    if text is None:
-                        self.send_error(HTTPStatus.NOT_FOUND, "no summary.txt for this run yet")
-                    else:
-                        self._send(text.encode(), "text/plain; charset=utf-8")
-                elif url.path in _TRIAL_ROUTES:
-                    run, trial = query.get("run", ""), query.get("trial", "")
-                    result = {
-                        "/api/trial": lambda: reader.trial_detail(run, trial),
-                        "/api/prompts": lambda: reader.trial_prompts(run, trial),
-                        "/api/files": lambda: reader.list_files(run, trial, query.get("path", "")),
-                        "/api/file": lambda: reader.read_file(run, trial, query.get("path", "")),
-                        "/api/feedback": lambda: reader.trial_feedback(run, trial),
-                        "/api/events": lambda: reader.trial_events(
-                            run, trial, _int(query.get("since"))),
-                    }[url.path]()
+                elif url.path.startswith("/api/"):
+                    result = answer(reader, url.path.removeprefix("/api/"), query, poll_s)
                     if result is None:
                         self.send_error(HTTPStatus.NOT_FOUND)
+                    elif isinstance(result, str):
+                        self._send(result.encode(), "text/plain; charset=utf-8")
                     else:
                         self._send_json(result)
                 else:

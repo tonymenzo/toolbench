@@ -2605,6 +2605,8 @@ def _dashboard(target: str | None, host: str, port: int, poll_s: float,
                campaign: str | None) -> int:
     """Serve a read-only live view of a run: its trial matrix, the trial
     being worked on, recent results, and the summary once it finalizes.
+    A directory of eval trials (`toolbench external`) is shown as a run of
+    its own, with each trial's review.
 
     TARGET is a run directory or a run id under ./runs; omitted, the most
     recently started run is shown. A directory holding several runs (a
@@ -2625,7 +2627,8 @@ def _dashboard(target: str | None, host: str, port: int, poll_s: float,
         runs = discover_runs(_runs_root()) if _runs_root().is_dir() else []
         if not runs:
             raise click.ClickException(f"no runs under {_runs_root()}")
-        root = max(runs, key=lambda d: (d / "manifest.json").stat().st_mtime)
+        root = max(runs, key=lambda d: (d / "manifest.json" if (d / "manifest.json").is_file()
+                                         else d).stat().st_mtime)
     elif Path(target).is_dir():
         root = Path(target)
     elif (_runs_root() / target).is_dir():
