@@ -190,6 +190,7 @@ def test_adapter_writes_session_layout_and_records(benchmark,tmp_path):
 @pytest.mark.parametrize("name,text,failed,expected", [
     ("kit__F", "Error: invalid input\n- Reason: value\n[toolbase call c-1]", False, "tool_error"),
     ("kit__F", '{"status":"refused"}\n[toolbase call c-2]', False, "refused"),
+    ("kit__F", 'Error: bad input\n{"status":"error","error":"invalid"}', False, "tool_error"),
     ("kit__F", '{"isError":true}', True, "tool_error"),
     ("kit__F", '{"status":"ok","notes":"Error: expected"}', False, "returned"),
     ("kit__F", '{"nested":{"status":"error"}}', False, "returned"),

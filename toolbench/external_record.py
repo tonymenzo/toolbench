@@ -192,8 +192,12 @@ def call_outcome(name: str | None, text: str, failed: bool) -> str:
     """
     if "__" in (name or ""):
         body = text.strip().split("\n[toolbase call ", 1)[0].strip()
-        if body.startswith("Error:") and ("\n- Reason:" in body or "\n[toolbase call " in text):
-            return "tool_error"
+        if body.startswith("Error:"):
+            if "\n- Reason:" in body or "\n[toolbase call " in text:
+                return "tool_error"
+            # A ToolError may consist of a heading and the same JSON envelope
+            # as a normal result. Parse only the body following the heading.
+            body = body.partition("\n")[2].lstrip()
         if body.startswith("{"):
             try:
                 payload = json.loads(body)
