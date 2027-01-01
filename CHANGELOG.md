@@ -8,11 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+---
+
+## [0.13.4] — 2026-12-31
+
 ### Added
 
 - Trial transcripts retain the harness failure flag alongside tool result outcomes.
   Reviews can cite producing call IDs and distinguish tool, script, manual and mixed
   results. The dashboard shows the recorded origins and the outcome of failed calls.
+- The evaluation toolkit 0.1.3 requires Toolbench 0.13.4 or later and uses Hylo 0.4.27.
 
 ---
 
