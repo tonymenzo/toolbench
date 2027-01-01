@@ -691,6 +691,9 @@ function reviewView(v) {
   const list = (title, items, line) => (items.length
     ? [h("h3", { class: "label" }, `${title} (${items.length})`), h("ul", { class: "findings" }, items.map((x) =>
       h("li", {}, x.severity ? h("span", { class: "sev" }, x.severity) : null, line(x))))] : []);
+  out.push(...list("quantity origins", v.origins || [], (q) => [
+    h("b", {}, q.name + " "), q.origin,
+    h("small", {}, [q.where, ...q.call_ids].filter(Boolean).join(" · "))]));
   out.push(...list("gaps", v.gaps, (g) => [g.step || "", g.proposed_tool ? h("small", {}, `proposed: ${g.proposed_tool}`) : null]));
   out.push(...list("tool defects", v.defects, (d) => [d.tool ? h("b", {}, `${d.tool} `) : null, d.description || ""]));
   return out;
@@ -880,7 +883,7 @@ function callRow(c) {
       args.length
         ? h("dl", { class: "args" }, args.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, h("pre", {}, pretty(v)))]))
         : h("p", { class: "empty" }, "(no arguments)"),
-      h("h4", { class: "label" }, running ? "output" : c.ok ? "output" : "output · error",
+      h("h4", { class: "label" }, running || c.ok ? "output" : "output · " + (c.outcome || "error").replaceAll("_", " "),
         truncated ? h("span", { class: "note" }, "first 1000 chars, as recorded") : null),
       running ? h("p", { class: "empty" }, "running…")
         : h("pre", { class: "out" }, res ? prettyResult(truncated ? res.slice(0, -TRUNC_MARK.length) : res) : "(empty)")));

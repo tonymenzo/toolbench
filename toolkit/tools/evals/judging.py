@@ -48,7 +48,9 @@ class SubmitReview(BaseTool):
 
     Judge the run from its records and its workspace, not from its own
     account of itself. A number counts as coming from a tool only if a tool
-    call in the transcript returned it.
+    call in the transcript returned it. Set origin to tool, script, manual,
+    mixed or unknown. For tool and mixed give call_ids of successful production
+    calls. Verify the value in the result. A separate check is not production.
 
     The review is checked against the eval and every fault is returned at
     once. It is refused for a trial that has not ended, and from an agent

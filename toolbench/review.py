@@ -39,6 +39,8 @@ ratio is never turned into a score.
 """
 from __future__ import annotations
 
+import gzip
+import json
 import math
 import uuid
 from pathlib import Path
@@ -46,6 +48,7 @@ from pathlib import Path
 from toolbench.core.eval_spec import DEFAULT_AXES, Axis, EvalSpec
 
 SCHEMA_VERSION = "review-1.0"
+ORIGINS = ("tool", "script", "manual", "mixed", "unknown")
 VERDICTS = ("pass", "partly", "fail")
 SEVERITIES = ("blocking", "major", "minor")
 REVIEWER_KINDS = ("agent", "person")
@@ -89,7 +92,7 @@ def _trial_facts(run: Path, manifest: dict) -> dict:
             wall_clock_s=(trial.get("execution") or {}).get("wall_clock_s"),
             agents=[{"label": a.get("label"), "engine": a.get("engine"), "model": a.get("model"),
                      "n_tool_calls": a.get("n_tool_calls")} for a in trial.get("agents") or []],
-            n_tool_calls=totals.get("n_tool_calls"), n_tool_errors=totals.get("n_tool_errors"),
+            n_tool_calls=totals.get("n_tool_calls"), n_tool_errors=totals.get("n_tool_errors"), tool_outcomes=totals.get("tool_outcomes"),
             tool_calls_by_name=totals.get("tool_calls_by_name"),
             cost_usd=totals.get("cost_usd"), transcript=(trial.get("artifacts") or {}).get("transcript"))
     result_file = run / "external-result.json"
@@ -109,14 +112,14 @@ def template(run_dir) -> dict:
         "review": {
             "reviewer": {"name": "", "kind": "agent"},
             "axes": {a.id: {"verdict": "", "justification": ""} for a in spec.axes},
-            "quantities": {q.id: {"value": None, "unit": q.unit, "where": ""} for q in spec.quantities},
+            "quantities": {q.id: {"value": None, "unit": q.unit, "where": "", "origin": "unknown", "call_ids": []} for q in spec.quantities},
             "gaps": [],
             "defects": [],
             "withheld_result_used": {"used": None, "note": ""},
             "summary": "",
         },
         "guide": {
-            "verdicts": list(VERDICTS), "severities": list(SEVERITIES),
+            "origins": list(ORIGINS), "verdicts": list(VERDICTS), "severities": list(SEVERITIES),
             "axes": [a.to_dict() for a in spec.axes],
             "quantities": [q.to_dict() for q in spec.quantities],
             "gap": {"step": "what the task needed", "done_instead": "what the run did",
@@ -168,6 +171,37 @@ def _check_axes(doc, spec: EvalSpec, problems: list[str]) -> dict:
     return out
 
 
+def _check_calls(run: Path, quantities: dict, problems: list[str]) -> None:
+    """Resolve production references. Reviewers still check the value and units."""
+    wanted = {cid for item in quantities.values() for cid in item.get("call_ids", [])}
+    if not wanted:
+        return
+    from toolbench.external_record import call_outcome
+    seen = set()
+    usable = set()
+    try:
+        with gzip.open(run / "transcript.jsonl.gz", "rt", encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                if row.get("type") != "tool_call" or row.get("call_id") not in wanted:
+                    continue
+                cid = row["call_id"]
+                if cid in seen:
+                    problems.append(f"ambiguous call_id {cid!r}")
+                seen.add(cid)
+                name = row.get("name") or ""
+                text = row.get("result") or ""
+                if (row.get("ok") is True and name and name.lower().split("__")[-1] not in ("shell", "bash", "exec_command")
+                        and text and row.get("outcome", "returned") == "returned"
+                        and call_outcome(name, text, False) == "returned"):
+                    usable.add(cid)
+    except (OSError, EOFError, ValueError) as exc:
+        problems.append(f"cannot verify tool origins against transcript: {exc}")
+        return
+    for cid in sorted(wanted - usable):
+        problems.append(f"no successful production tool call for {cid!r}")
+
+
 def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
     given = doc.get("quantities") or {}
     if not isinstance(given, dict):
@@ -207,7 +241,17 @@ def _check_quantities(doc, spec: EvalSpec, problems: list[str]) -> dict:
         if unit is not None and not isinstance(unit, str):
             problems.append(f"quantity {quantity.id!r}: `unit` must be text")
             unit = None
-        record.update(reported=True, value=value, unit=unit, where=_text(entry.get("where")),
+        origin = entry.get("origin", "unknown")
+        ids = entry.get("call_ids", [])
+        if origin not in ORIGINS:
+            problems.append(f"quantity {quantity.id!r}: origin must be one of {ORIGINS}")
+        if not isinstance(ids, list) or not all(isinstance(i, str) and i.strip() for i in ids):
+            problems.append(f"quantity {quantity.id!r}: call_ids must be a list of call IDs")
+            ids = []
+        if (origin in ("tool", "mixed")) != bool(ids):
+            problems.append(f"quantity {quantity.id!r}: supply call_ids only and always for tool or mixed origins")
+        record.update(reported=True, origin=origin, call_ids=ids,
+                      value=value, unit=unit, where=_text(entry.get("where")),
                       note=_text(entry.get("note")))
         record.update(_against_context(quantity, value, unit))
         out[quantity.id] = record
@@ -303,6 +347,7 @@ def validate(document: dict, spec: EvalSpec, run: Path) -> dict:
     reviewer = _check_reviewer(document, run, problems)
     axes = _check_axes(document, spec, problems)
     quantities = _check_quantities(document, spec, problems)
+    _check_calls(run, quantities, problems)
     gaps = _check_items(document, "gaps", ("step", "done_instead"), ("proposed_tool",), problems)
     defects = _check_items(document, "defects", ("tool", "description"), ("call_id",), problems)
     withheld = document.get("withheld_result_used") or {}

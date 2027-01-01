@@ -86,3 +86,9 @@ Stop when the blocking and major gaps are closed and a repeat trial confirms it,
 - Never review a trial you took part in.
 - Never tune the system to one eval's wording. A change should help the kind of task, not the one prompt. If a change only helps this eval, say so.
 - A trial that could not start because its setup was wrong is not a result about the system. Fix the setup and run again.
+
+### Evidence for coverage
+
+Record the origin of each reported quantity as `tool`, `script`, `manual`, `mixed` or `unknown`. For tool or mixed production supply `call_ids` from the trial transcript. Check the actual value, units and transformation at `where`. A successful call establishes that the tool returned a result. The reviewer establishes whether it produced the quantity. Legacy reviews may omit origin.
+
+Separate scientific correctness from served coverage. Trace independent checks back to primary inputs and describe shared intermediates. Examine `outcome` with `harness_failed`. An explicit refusal may be correct for the requested input. A generic tool error needs review. A returned payload alone does not validate the science.

@@ -109,7 +109,7 @@ def _agents(journal: list[dict]) -> dict[str, dict]:
                 'id': addr['id'], 'label': addr.get('label') or spec.get('label'),
                 'parent': (p.get('parent') or {}).get('id'), 'spawned_at': ts,
                 'internal': bool(spec.get('internal')),
-                'spec': {k: spec.get(k) for k in ('engine', 'llm', 'model', 'tools', 'capabilities',
+                'spec': {k: spec.get(k) for k in ('engine', 'llm', 'model', 'responsibility', 'tools', 'capabilities',
                                                   'toolkits', 'toolbase_loadout', 'sandbox_dir', 'budget')},
                 'grants': [], 'meta': {}, 'terminated_at': None, 'terminated_by': None,
             }
@@ -184,6 +184,34 @@ def _codex_searches(run: Path, agent: str) -> list[dict]:
     return out
 
 
+def call_outcome(name: str | None, text: str, failed: bool) -> str:
+    """Preserve the harness flag separately from explicit tool result envelopes.
+
+    Shell output, arbitrary prose and nested data are not status messages.
+    An ordinary Error envelope doesn't establish an intentional refusal.
+    """
+    if "__" in (name or ""):
+        body = text.strip().split("\n[toolbase call ", 1)[0].strip()
+        if body.startswith("Error:"):
+            if "\n- Reason:" in body or "\n[toolbase call " in text:
+                return "tool_error"
+            # A ToolError may consist of a heading and the same JSON envelope
+            # as a normal result. Parse only the body following the heading.
+            body = body.partition("\n")[2].lstrip()
+        if body.startswith("{"):
+            try:
+                payload = json.loads(body)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                status = payload.get("status")
+                if status in ("refused", "unsupported", "rejected"):
+                    return "refused"
+                if status in ("error", "failed") or payload.get("isError") is True or payload.get("ok") is False:
+                    return "tool_error"
+    return "harness_error" if failed else "returned"
+
+
 def _agent_rows(run: Path, folder: Path, agent: dict, origin: float) -> tuple[list[dict], dict]:
     """One agent's events as transcript rows, and its tool counts."""
     events = _jsonl(folder / 'agents' / f"{agent['id']}.jsonl")
@@ -232,7 +260,8 @@ def _agent_rows(run: Path, folder: Path, agent: dict, origin: float) -> tuple[li
                         'ts': ts, 't': _t(ts, origin)}
                 rows.append(call)
                 calls.append(call)
-            call.update(ok=not failed, result=text, result_summary=text[:SUMMARY_CHARS],
+            outcome = call_outcome(call['name'], text, failed)
+            call.update(ok=outcome == "returned", harness_failed=failed, outcome=outcome, result=text, result_summary=text[:SUMMARY_CHARS],
                         returned_at=ts, duration_s=_dt(call.get('ts'), ts))
             if call['name'] == 'web_search' and searches:
                 found = searches.pop(0)
@@ -255,6 +284,7 @@ def _agent_rows(run: Path, folder: Path, agent: dict, origin: float) -> tuple[li
     flush(None)
     for call in pending:   # called, never answered (the run stopped)
         call.setdefault('ok', None)
+        call['outcome'] = 'unanswered'
         call.setdefault('result', None)
     for left in searches:  # searches with no call row on record
         rows.append({'type': 'web_search', **who, 'ts': None, 't': None, **left})
@@ -269,9 +299,12 @@ def _agent_rows(run: Path, folder: Path, agent: dict, origin: float) -> tuple[li
             turn_out = max(turn_out, int(ev.get('tokens_out') or 0))
     usage_in, usage_out = usage_in + turn_in, usage_out + turn_out
     by_name: dict[str, int] = {}
+    outcomes: dict[str, int] = {}
     for c in calls:
+        outcomes[c['outcome']] = outcomes.get(c['outcome'], 0) + 1
         by_name[c['name']] = by_name.get(c['name'], 0) + 1
     stats = {'usage_in': usage_in, 'usage_out': usage_out, 'usage_events': usage_events,'n_tool_calls': len(calls), 'n_tool_errors': sum(1 for c in calls if c.get('ok') is False),
+             'tool_outcomes': outcomes,
              'tool_calls_by_name': dict(sorted(by_name.items(), key=lambda kv: (-kv[1], str(kv[0])))),
              'turns': sum(1 for e in events if e.get('kind') == 'turn_start'),
              'errored_turns': sum(1 for e in events if e.get('kind') == 'turn_end' and e.get('errored')),
@@ -441,12 +474,13 @@ def build(run: Path) -> tuple[dict, list[dict]]:
             # An agent that never took a turn made no model call.
             'cost_usd': meta.get('cost_usd') if meta.get('cost_usd') is not None or stats['turns'] else 0.0,
             'api_equivalent_cost_usd': meta.get('api_equivalent_cost_usd'),
+            'responsibility': spec.get('responsibility'),
             'toolkits_at_spawn': spec.get('toolkits'),
             'toolbase_loadout': spec.get('toolbase_loadout'),
             'tools': spec.get('tools'),
             'grants': a['grants'],
             'spawned_at': a['spawned_at'], 'terminated_at': a['terminated_at'], 'terminated_by': a['terminated_by'],
-            **{k: stats[k] for k in ('n_tool_calls', 'n_tool_errors', 'tool_calls_by_name', 'turns', 'errored_turns')},
+            **{k: stats[k] for k in ('n_tool_calls', 'n_tool_errors', 'tool_outcomes', 'tool_calls_by_name', 'turns', 'errored_turns')},
             'final_response': stats['final_response'] if a['parent'] is None else None,
         })
     rows.sort(key=lambda r: (r.get('ts') is None, r.get('ts') or 0))
@@ -504,12 +538,16 @@ def build(run: Path) -> tuple[dict, list[dict]]:
             'billing': billing,
             'n_tool_calls': sum(r['n_tool_calls'] for r in records),
             'n_tool_errors': sum(r['n_tool_errors'] for r in records),
+            'tool_outcomes': {key: sum(r['tool_outcomes'].get(key, 0) for r in records)
+                              for key in sorted({k for r in records for k in r['tool_outcomes']})},
             'tool_calls_by_name': dict(sorted(by_name.items(), key=lambda kv: (-kv[1], str(kv[0])))),
         },
         # The fields of a native Toolbench trial's trajectory summary, for the team.
         'trajectory': {
             'n_tool_calls': sum(r['n_tool_calls'] for r in records),
             'n_tool_errors': sum(r['n_tool_errors'] for r in records),
+            'tool_outcomes': {key: sum(r['tool_outcomes'].get(key, 0) for r in records)
+                              for key in sorted({k for r in records for k in r['tool_outcomes']})},
             'final_response': root['final_response'] if root else '',
             'tokens': _sum_tokens([r['tokens'] for r in records]),
             'cost_usd': spend,
