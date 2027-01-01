@@ -9,7 +9,7 @@ from typing import List, Optional
 from orchestral.tools.base.field_utils import RuntimeField, StateField
 from orchestral.tools.base.tool import BaseTool
 
-from .common import ToolError, inside, ok, run_dir, run_tool, shown
+from .common import ToolError, inside, ok, run_dir, run_tool, shown, trace_paths
 
 SECTIONS = ("summary", "tool_calls", "call", "conversation", "files")
 
@@ -41,7 +41,7 @@ class ReadTrial(BaseTool):
     section:
       summary       status, limits, agents with model and tool counts, tool
                     calls by name, cost, the toolkits served and their sources,
-                    and any workspace file changed since the trial ended
+                    Tooltrace stack paths and files changed after the trial
       tool_calls    the tool calls in order: agent, name, arguments, whether
                     it succeeded, and the start of the result. Filter by
                     `agent`, `tool`, `errors_only`; page with `offset`, `limit`
@@ -128,6 +128,7 @@ class ReadTrial(BaseTool):
 
     def _summary(self, run: Path) -> dict:
         from toolbench.external import read, workspace_changes
+        from toolbench.review import trial_trace
         from .trials import state
         out = state(self.base_directory, run)
         manifest = read(run / "external-run.json")
@@ -138,6 +139,7 @@ class ReadTrial(BaseTool):
         out["role_prompt"] = execution.get("role_prompt")
         if (run / "trial.json").is_file():
             trial = read(run / "trial.json")
+            out["tooltrace"] = trace_paths(self.base_directory, trial_trace(run, trial))
             totals = trial.get("totals") or {}
             out["agents"] = [{k: a.get(k) for k in ("id", "label", "parent", "depth", "engine", "model",
                                                     "n_tool_calls", "n_tool_errors", "cost_usd")}

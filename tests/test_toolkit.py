@@ -199,7 +199,15 @@ def test_a_trial_from_start_to_comparison(kit):
     assert done["phase"] == "completed" and done["records"]["trial.json"], done
     assert done["process_alive"] is False
 
+    run = kit.base / "trials/triangle/dev-1"
+    native = json.loads((run / "trial.json").read_text())["artifacts"]["native"]
+    stack = run / ".toolbase/traces" / Path(native).name
+    stack.mkdir(parents=True, exist_ok=True)
+    (stack / "calls.jsonl").write_text('{"id":"c-example"}')
     summary = kit("ReadTrial", run="trials/triangle/dev-1", section="summary")
+    assert summary["tooltrace"]["stack"] == stack.relative_to(kit.base).as_posix()
+    assert summary["tooltrace"]["calls"] == (stack / "calls.jsonl").relative_to(kit.base).as_posix()
+    assert summary["tooltrace"]["native"] == "trials/triangle/dev-1/" + native
     assert summary["role_prompt"]["source"] == "config"         # the system kept its own prompt
     assert summary["toolkits"]["kit"]["version"] == "0.1.0-dev.1"
     assert summary["agents"][0]["label"] == "root"
@@ -212,6 +220,7 @@ def test_a_trial_from_start_to_comparison(kit):
     assert "call_id" in kit("ReadTrial", run="trials/triangle/dev-1", section="call")["error"]
 
     template = kit("ReviewTemplate", run="trials/triangle/dev-1")
+    assert template["run"]["tooltrace"] == summary["tooltrace"]
     assert template["guide"]["quantities"][0]["context"]["value"] == 6
     assert template["run"]["directory"] == "trials/triangle/dev-1"
     refused = kit("SubmitReview", run="trials/triangle/dev-1", review=review_document(reviewer={"name": "root"}))
@@ -459,3 +468,27 @@ def test_an_eval_is_readable_as_its_neighbours_and_a_failure_leaves_no_directori
     (kit.base / "f.txt").write_text("x")
     out = define(kit, eval_dir="deep/a/b", seed_files={"a": "f.txt", "a/b": "f.txt"})   # fails while writing
     assert out["status"] == "error" and not (kit.base / "deep").exists()
+
+
+def test_trial_trace_is_scoped_to_the_recorded_session(tmp_path):
+    from toolbench.review import trial_trace
+
+    trial = {"artifacts": {"native": "hylo-native/sessions/one"}}
+    traces = tmp_path / ".toolbase/traces"
+    other = traces / "two"
+    other.mkdir(parents=True)
+    (other / "calls.jsonl").write_text("{}")
+    assert not any(trial_trace(tmp_path, trial).values())
+    assert not any(trial_trace(tmp_path, {}).values())
+    assert not any(trial_trace(tmp_path, {"artifacts": {"native": "../sessions/two"}}).values())
+    one = traces / "one"
+    one.symlink_to(other)
+    assert not any(trial_trace(tmp_path, trial).values())
+    one.unlink()
+    one.mkdir()
+    (one / "calls.jsonl").symlink_to(other / "calls.jsonl")
+    (one / "commands.jsonl").touch()
+    assert not any(trial_trace(tmp_path, trial).values())
+    (one / "commands.jsonl").write_text("{}")
+    paths = trial_trace(tmp_path, trial)
+    assert paths["calls"] is None and paths["commands"] == str(one / "commands.jsonl")

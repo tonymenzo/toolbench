@@ -78,6 +78,38 @@ def _spec(benchmark) -> EvalSpec:
     return benchmark.eval_spec or EvalSpec(axes=tuple(Axis(**a) for a in DEFAULT_AXES))
 
 
+def trial_trace(run: Path, trial: dict) -> dict:
+    """Point only to the recorded session of this trial. Never guess from siblings."""
+    paths = dict(stack=None, calls=None, commands=None, agents=None, messages=None, native=None)
+    native = (trial.get("artifacts") or {}).get("native")
+    if not isinstance(native, str):
+        return paths
+    parts = Path(native).parts
+    if (len(parts) != 3 or parts[0] not in {"hylo-native", "conjure-native"}
+            or parts[1] != "sessions" or parts[2] == ".."):
+        return paths
+
+    def directory(*components):
+        path = run
+        for name in components:
+            path = path / name
+            if path.is_symlink() or not path.is_dir():
+                return None
+        return path
+
+    session = directory(*parts)
+    if session:
+        paths["native"] = str(session)
+    stack = directory(".toolbase", "traces", parts[2])
+    if stack:
+        for key in ("calls", "commands", "agents", "messages"):
+            path = stack / f"{key}.jsonl"
+            if not path.is_symlink() and path.is_file() and path.stat().st_size:
+                paths[key] = str(path)
+                paths["stack"] = str(stack)
+    return paths
+
+
 def _trial_facts(run: Path, manifest: dict) -> dict:
     """What the records say about the run, to orient a reviewer. Read-only."""
     from toolbench.external import read
@@ -89,6 +121,7 @@ def _trial_facts(run: Path, manifest: dict) -> dict:
         trial = read(trial_file)
         totals = trial.get("totals") or {}
         facts.update(
+            tooltrace=trial_trace(run, trial),
             wall_clock_s=(trial.get("execution") or {}).get("wall_clock_s"),
             agents=[{"label": a.get("label"), "engine": a.get("engine"), "model": a.get("model"),
                      "n_tool_calls": a.get("n_tool_calls")} for a in trial.get("agents") or []],

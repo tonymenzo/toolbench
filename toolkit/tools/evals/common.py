@@ -30,6 +30,11 @@ def shown(base_directory: str, path: Path) -> str:
         return str(path)
 
 
+def trace_paths(base_directory: str, paths: dict) -> dict:
+    """Use the same workspace paths in the lead's summary and the reviewer's template."""
+    return {k: shown(base_directory, Path(v)) if v else None for k, v in paths.items()}
+
+
 def ok(**fields) -> str:
     return json.dumps({"status": "ok", **fields}, indent=2, default=str)
 

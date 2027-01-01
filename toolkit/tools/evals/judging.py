@@ -6,14 +6,16 @@ from typing import Any, Dict
 from orchestral.tools.base.field_utils import RuntimeField, StateField
 from orchestral.tools.base.tool import BaseTool
 
-from .common import ToolError, ok, run_dir, run_tool, shown
+from .common import ToolError, ok, run_dir, run_tool, shown, trace_paths
 
 
 class ReviewTemplate(BaseTool):
     """
     The review document for a finished trial, empty, with the eval's review
     questions and expected quantities (and their context values) and the
-    trial's facts beside it. Fill the `review` part and give it to
+    trial's facts beside it. Start with run.tooltrace for the trial's own
+    Tooltrace stack. Check the calls and commands against the transcript.
+    Fill the `review` part and give it to
     SubmitReview.
 
     This shows the eval's expectations. It is for the reviewer, never for an
@@ -31,6 +33,8 @@ class ReviewTemplate(BaseTool):
             template = review.template(run)
             for key in ("directory", "workspace"):
                 template["run"][key] = shown(self.base_directory, template["run"][key])
+            if "tooltrace" in template["run"]:
+                template["run"]["tooltrace"] = trace_paths(self.base_directory, template["run"]["tooltrace"])
             return ok(**template)
         return run_tool(body)
 

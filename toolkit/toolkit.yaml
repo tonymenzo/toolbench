@@ -1,5 +1,5 @@
 name: toolbench
-version: 0.1.2
+version: 0.1.3
 description: Define an eval, run trials of it, read what each trial did, review it and compare trials, with Toolbench.
 author: Tony Menzo
 license: MIT
