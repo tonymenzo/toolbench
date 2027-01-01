@@ -114,6 +114,9 @@ def _review(review: dict) -> dict | None:
         "axes": [{"name": a, "verdict": (axes[a] or {}).get("verdict"),
                   "question": (axes[a] or {}).get("question"),
                   "justification": (axes[a] or {}).get("justification")} for a in order],
+        "origins": [{"name": key, "origin": q.get("origin", "unknown"),
+                     "where": q.get("where"), "call_ids": q.get("call_ids", [])}
+                    for key, q in (review.get("quantities") or {}).items() if q.get("reported")],
         "gaps": review.get("gaps") or [],
         "defects": review.get("defects") or [],
     }

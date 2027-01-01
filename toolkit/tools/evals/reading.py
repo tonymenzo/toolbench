@@ -107,7 +107,8 @@ class ReadTrial(BaseTool):
             page, paging = self._page(calls)
             return ok(tool_calls=[{
                 "t": r.get("t"), "agent": r.get("agent_label") or r.get("agent"), "name": r.get("name"),
-                "call_id": r.get("call_id"), "ok": r.get("ok"), "args": _cut(r.get("args") or {}, cut),
+                "call_id": r.get("call_id"), "ok": r.get("ok"), "outcome": r.get("outcome"),
+                "harness_failed": r.get("harness_failed"), "args": _cut(r.get("args") or {}, cut),
                 "result": _cut(r.get("result") if r.get("result") is not None else r.get("result_summary") or "", cut),
                 "result_truncated": r.get("result_truncated")} for r in page], **paging)
         # conversation
@@ -141,7 +142,7 @@ class ReadTrial(BaseTool):
             out["agents"] = [{k: a.get(k) for k in ("id", "label", "parent", "depth", "engine", "model",
                                                     "n_tool_calls", "n_tool_errors", "cost_usd")}
                              for a in trial.get("agents") or []]
-            out["totals"] = {k: totals.get(k) for k in ("agents", "n_tool_calls", "n_tool_errors",
+            out["totals"] = {k: totals.get(k) for k in ("agents", "n_tool_calls", "n_tool_errors", "tool_outcomes",
                                                         "tool_calls_by_name", "tokens", "cost_usd", "billing")}
         changes = workspace_changes(run)
         if changes and any(changes.values()):

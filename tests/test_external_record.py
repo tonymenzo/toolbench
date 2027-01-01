@@ -185,3 +185,25 @@ def test_adapter_writes_session_layout_and_records(benchmark,tmp_path):
     assert (run/'transcript.jsonl.gz').is_file()
     assert evaluate(run)['accepted']
     assert '.conjure/tool-output/big.txt' not in read(run/'external-result.json')['artifacts']
+
+
+@pytest.mark.parametrize("name,text,failed,expected", [
+    ("kit__F", "Error: invalid input\n- Reason: value\n[toolbase call c-1]", False, "tool_error"),
+    ("kit__F", '{"status":"refused"}\n[toolbase call c-2]', False, "refused"),
+    ("kit__F", '{"isError":true}', True, "tool_error"),
+    ("kit__F", '{"status":"ok","notes":"Error: expected"}', False, "returned"),
+    ("kit__F", '{"nested":{"status":"error"}}', False, "returned"),
+    ("shell", "Error: example\n- Reason: text", False, "returned"),
+    ("kit__F", "", True, "harness_error"),
+])
+def test_trial_outcomes(tmp_path, name, text, failed, expected):
+    from toolbench.external_record import _agent_rows
+    jsonl(tmp_path / "agents/a.jsonl", [
+        {"kind": "stream_end", "tool_calls": [{"id": "x", "name": name}]},
+        {"kind": "tool", "tool_call_id": "x", "text": text, "failed": failed},
+    ])
+    rows, stats = _agent_rows(tmp_path, tmp_path, {"id": "a", "label": "a", "spec": {}}, 0)
+    assert rows[0]["harness_failed"] is failed
+    assert rows[0]["outcome"] == expected
+    assert stats["tool_outcomes"] == {expected: 1}
+    assert stats["n_tool_errors"] == int(expected != "returned")

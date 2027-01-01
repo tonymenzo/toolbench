@@ -44,6 +44,7 @@ def trial(root, name, *, created, status="completed", verdicts=None, pid=None, r
                 fh.write(json.dumps(row) + "\n")
     if verdicts:
         (d / "external-review.json").write_text(json.dumps({
+            "quantities": {"x": {"reported": True, "origin": "tool", "call_ids": ["a"], "where": "field"}},
             "summary": "fine", "reviewer": {"name": "r"}, "axis_order": list(verdicts),
             "axes": {a: {"verdict": v, "justification": "because"} for a, v in verdicts.items()},
             "gaps": [{"step": "x", "severity": "minor"}], "defects": []}))
@@ -85,6 +86,7 @@ def test_a_trial_is_inspected_as_any_other(tmp_path):
     row = detail["row"]
     assert (row["state"], row["tool_calls"], row["resolved_model"], row["input_tokens"]) == ("passed", 2, "m-1", 10)
     assert row["review"]["axes"] == [{"name": "tools", "verdict": "pass", "question": None, "justification": "because"}]
+    assert row["review"]["origins"] == [{"name": "x", "origin": "tool", "call_ids": ["a"], "where": "field"}]
     assert row["review"]["gaps"] == [{"step": "x", "severity": "minor"}]
     assert reader.trial_prompts("evals_of/portal", "baseline") == {"system": "s", "user": "u"}
     assert [e["name"] for e in reader.list_files("evals_of/portal", "baseline")["entries"]] == ["LOG.md"]

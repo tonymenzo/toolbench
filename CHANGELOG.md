@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- Trial transcripts retain the harness failure flag alongside tool result outcomes.
+  Reviews can cite producing call IDs and distinguish tool, script, manual and mixed
+  results. The dashboard shows the recorded origins and the outcome of failed calls.
+
 ---
 
 ## [0.13.3] — 2026-12-29

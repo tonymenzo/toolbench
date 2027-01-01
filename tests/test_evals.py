@@ -473,3 +473,26 @@ def test_runs_prepared_before_these_records_still_work(eval_dir, tmp_path):
     assert review.submit(run, document())["task_sha256"] is None
     assert compare.row(run)["task_sha256"] and compare.render(compare.compare([run]))
     assert evaluate(run)["grade"] is None
+
+
+def test_quantity_origins_require_successful_calls(eval_dir, tmp_path):
+    import gzip
+    run = tmp_path / "run"
+    prepare(eval_dir, run)
+    finished(run)
+    assert review.submit(run, document())["quantities"]["width"]["origin"] == "unknown"
+    with gzip.open(run / "transcript.jsonl.gz", "wt") as out:
+        for cid, name, text in [("a", "kit__F", "0.008"), ("b", "shell", "0.008"),
+                                ("c", "kit__F", '{"status":"refused"}')]:
+            print(json.dumps(dict(type="tool_call", name=name, call_id=cid, ok=True, result=text)), file=out)
+    for origin, ids in [("tool", ["a"]), ("mixed", ["a"]), ("manual", []), ("script", [])]:
+        doc = document()
+        doc["quantities"]["width"].update(origin=origin, call_ids=ids)
+        stored = review.submit(run, doc)["quantities"]["width"]
+        assert (stored["origin"], stored["call_ids"]) == (origin, ids)
+    for origin, ids in [("tool", []), ("mixed", ["b"]), ("tool", ["c"]), ("tool", ["missing"]),
+                        ("manual", ["a"]), ("other", [])]:
+        doc = document()
+        doc["quantities"]["width"].update(origin=origin, call_ids=ids)
+        with pytest.raises(review.ReviewError):
+            review.submit(run, doc)
